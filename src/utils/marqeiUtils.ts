@@ -643,6 +643,38 @@ export function isSubscriptionActive(sub?: SubscriptionData | null): boolean {
   return !sub.validUntil || sub.validUntil <= 0 || Date.now() <= sub.validUntil;
 }
 
+export function isSubscriptionSuspended(sub?: SubscriptionData | null): boolean {
+  const s = (sub?.status || '').trim().toLowerCase();
+  return s === 'suspended' || s === 'blocked';
+}
+
+export function isSubscriptionExpired(sub?: SubscriptionData | null): boolean {
+  if (!sub) return false;
+  const s = (sub.status || '').trim().toLowerCase();
+  const now = Date.now();
+  if (s === 'expired') return true;
+  if (s === 'trial') return (sub.trialEndDate || 0) > 0 && now > (sub.trialEndDate || 0);
+  if (s === 'active') return (sub.validUntil || 0) > 0 && now > (sub.validUntil || 0);
+  return false;
+}
+
+export function isSubscriptionAccessAllowed(
+  sub?: SubscriptionData | null,
+  isAdmin = false
+): boolean {
+  if (isAdmin) return true;
+  if (!sub) return false;
+  const s = (sub.status || '').trim().toLowerCase();
+  const now = Date.now();
+  if (s === 'active') {
+    return !sub.validUntil || sub.validUntil <= 0 || now <= sub.validUntil;
+  }
+  if (s === 'trial') {
+    return (sub.trialEndDate || 0) > 0 && now <= (sub.trialEndDate || 0);
+  }
+  return false;
+}
+
 export function hasBusinessAccess(
   sub?: SubscriptionData | null,
   isAdmin = false

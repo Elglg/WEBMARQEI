@@ -13,7 +13,14 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { BusinessSettings, SubscriptionData, AppConfigPayment, UserRole } from '../types/marqei';
-import { formatMoney, formatPlanName, isBusinessPlan } from '../utils/marqeiUtils';
+import {
+  formatMoney,
+  formatPlanName,
+  getRemainingTrialDays,
+  isBusinessPlan,
+  isSubscriptionExpired,
+  isSubscriptionSuspended
+} from '../utils/marqeiUtils';
 import { KAROL_PROTECTED_UID } from '../services/marqeiService';
 
 interface OwnerPanelModalProps {
@@ -32,6 +39,7 @@ interface OwnerPanelModalProps {
     updates: {
       status: SubscriptionData['status'];
       validUntil: number;
+      trialEndDate?: number;
       planType: string;
       notes: string;
     }
@@ -118,13 +126,12 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
     return allSubscriptions.filter((sub) => {
       if (sub.userId === KAROL_PROTECTED_UID) return false;
       if (subFilter === 'pending' && !sub.paymentReported && sub.status !== 'pending') return false;
-      if (subFilter === 'trial' && sub.status !== 'trial') return false;
-      if (subFilter === 'active' && sub.status !== 'active') return false;
+      if (subFilter === 'trial' && (sub.status !== 'trial' || isSubscriptionExpired(sub))) return false;
+      if (subFilter === 'active' && (sub.status !== 'active' || isSubscriptionExpired(sub))) return false;
       if (
         subFilter === 'suspended' &&
-        sub.status !== 'suspended' &&
-        sub.status !== 'blocked' &&
-        sub.status !== 'expired'
+        !isSubscriptionSuspended(sub) &&
+        !isSubscriptionExpired(sub)
       ) {
         return false;
       }
@@ -175,14 +182,33 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
     setAdminFeedback('');
     try {
       const now = Date.now();
-      const baseMs = Math.max(now, sub.validUntil || 0);
-      const validUntil = days === null ? 0 : baseMs + days * 86400000;
-      await onAdminUpdateSubscription(sub.userId, {
-        status,
-        validUntil,
-        planType,
-        notes: notes || `${formatPlanName(planType)} atualizado pelo Admin`
-      });
+      if (status === 'trial' || planType === 'trial') {
+        const trialBase = Math.max(now, sub.trialEndDate || 0);
+        const trialEndDate = trialBase + (days || 7) * 86400000;
+        await onAdminUpdateSubscription(sub.userId, {
+          status: 'trial',
+          validUntil: 0,
+          trialEndDate,
+          planType: 'trial',
+          notes: notes || `Trial estendido +${days || 7} dias pelo Admin`
+        });
+      } else if (status === 'suspended' || status === 'blocked') {
+        await onAdminUpdateSubscription(sub.userId, {
+          status,
+          validUntil: 0,
+          planType,
+          notes: notes || 'Suspenso pelo Admin'
+        });
+      } else {
+        const baseMs = Math.max(now, sub.validUntil || 0);
+        const validUntil = days === null ? 0 : baseMs + days * 86400000;
+        await onAdminUpdateSubscription(sub.userId, {
+          status,
+          validUntil,
+          planType,
+          notes: notes || `${formatPlanName(planType)} atualizado pelo Admin`
+        });
+      }
       setAdminFeedback(`Plano atualizado para ${sub.userName || sub.userEmail}.`);
     } finally {
       setBusySubId(null);
@@ -351,12 +377,26 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
               <div className="space-y-3">
                 {filteredSubs.map((sub) => {
                   const isBus = isBusinessPlan(sub);
+                  const isSusp = isSubscriptionSuspended(sub);
+                  const isExp = isSubscriptionExpired(sub);
+                  const remTrialDays = getRemainingTrialDays(sub);
                   const validText =
-                    sub.validUntil && sub.validUntil > 0
+                    sub.status === 'trial'
+                      ? sub.trialEndDate > 0
+                        ? isExp
+                          ? `Teste expirado em ${new Date(sub.trialEndDate).toLocaleDateString('pt-BR')}`
+                          : `Teste até ${new Date(sub.trialEndDate).toLocaleDateString('pt-BR')} (${remTrialDays}d)`
+                        : '-'
+                      : sub.validUntil && sub.validUntil > 0
                       ? new Date(sub.validUntil).toLocaleDateString('pt-BR')
                       : sub.status === 'active'
                       ? 'Vitalício'
                       : '-';
+                  const displayStatus = isSusp
+                    ? 'SUSPENSO'
+                    : isExp
+                    ? 'EXPIRADO'
+                    : sub.status.toUpperCase();
                   return (
                     <div
                       key={sub.userId}
@@ -381,7 +421,7 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
                           </div>
                           <p className="text-xs text-[#4A4A56] truncate">{sub.userEmail}</p>
                           <p className="text-[11px] text-[#4A4A56] mt-0.5 tabular-nums">
-                            {formatPlanName(sub.planType)} · Status: <strong className="uppercase">{sub.status}</strong> · Validade: {validText}
+                            {formatPlanName(sub.planType)} · Status: <strong className={isSusp || isExp ? 'text-[#C62828]' : 'text-[#0F0F12]'}>{displayStatus}</strong> · Validade: {validText}
                           </p>
                         </div>
                       </div>
@@ -450,16 +490,16 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
                             handleGrantPlan(
                               sub,
                               sub.planType || 'mensal',
-                              sub.status === 'suspended' ? 30 : 0,
-                              sub.status === 'suspended' ? 'active' : 'suspended',
-                              sub.status === 'suspended'
+                              isSusp ? 30 : 0,
+                              isSusp ? 'active' : 'suspended',
+                              isSusp
                                 ? 'Desbloqueado pelo Admin'
                                 : 'Suspenso pelo Admin'
                             )
                           }
                           className="px-2.5 py-1.5 rounded-lg bg-[#FDE8E8] hover:bg-red-100 text-[#C62828] text-[11px] font-bold cursor-pointer disabled:opacity-50"
                         >
-                          {sub.status === 'suspended' ? 'Desbloquear' : 'Suspender'}
+                          {isSusp ? 'Desbloquear' : 'Suspender'}
                         </button>
                       </div>
                     </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MobileHeader } from './components/MobileHeader';
 import { BottomNavBar } from './components/BottomNavBar';
 import { HomeDashboardView } from './components/HomeDashboardView';
@@ -7,6 +7,7 @@ import { MobileFinancialView } from './components/MobileFinancialView';
 import { MobileClientsView } from './components/MobileClientsView';
 import { ServicesView } from './components/ServicesView';
 import { LoginView } from './components/LoginView';
+import { BlockedAccessView } from './components/BlockedAccessView';
 
 import { ActionsModal } from './components/ActionsModal';
 import { OwnerPanelModal } from './components/OwnerPanelModal';
@@ -63,6 +64,7 @@ import {
   getRemainingTrialDays,
   getTodayIsoDate,
   hasBusinessAccess,
+  isSubscriptionAccessAllowed,
   isValidSlug,
   normalizePhoneForWhatsApp,
   resolveClientName
@@ -73,12 +75,21 @@ export default function App() {
   const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
   const [isEmailVerified, setIsEmailVerified] = useState<boolean>(false);
   const [currentUid, setCurrentUid] = useState<string | null>(null);
+  const [isSubscriptionLoaded, setIsSubscriptionLoaded] = useState<boolean>(false);
 
   const [profile, setProfile] = useState(INITIAL_USER_PROFILE);
   const [currentRole, setCurrentRole] = useState<UserRole>('dono');
   const [settings, setSettings] = useState<BusinessSettings>(INITIAL_SETTINGS);
   const [appConfig, setAppConfig] = useState<AppConfigPayment>(INITIAL_APP_CONFIG);
   const [subscription, setSubscription] = useState<SubscriptionData>(INITIAL_SUBSCRIPTION);
+
+  const authMetaRef = useRef<{ email: string; displayName: string; photoUrl: string }>({
+    email: '',
+    displayName: '',
+    photoUrl: ''
+  });
+  const appConfigRef = useRef<AppConfigPayment>(INITIAL_APP_CONFIG);
+  appConfigRef.current = appConfig;
 
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
@@ -151,8 +162,10 @@ export default function App() {
             Boolean(user.emailVerified)
           );
         } else {
+          authMetaRef.current = { email: '', displayName: '', photoUrl: '' };
           setCurrentUid(null);
           setIsEmailVerified(false);
+          setIsSubscriptionLoaded(false);
           setIsAuthenticated(false);
         }
         setIsAuthLoading(false);
@@ -170,6 +183,7 @@ export default function App() {
     }
 
     // Zera estado local antes de receber snapshots reais
+    setIsSubscriptionLoaded(false);
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -180,6 +194,14 @@ export default function App() {
     setOnlineBookingRequests([]);
     setAllSubscriptions([]);
     setSelectedAgendaProfId(null);
+
+    // Garante criação/atualização do documento principal /users/{uid} (nome, e-mail, foto)
+    MarqeiService.syncUserProfile(
+      currentUid,
+      authMetaRef.current.email,
+      authMetaRef.current.displayName,
+      authMetaRef.current.photoUrl
+    );
 
     const unsubApp = MarqeiService.subscribeToAppointments(currentUid, setAppointments);
     const unsubCli = MarqeiService.subscribeToClients(currentUid, setClients);
@@ -194,7 +216,21 @@ export default function App() {
         setProfile((p) => ({ ...p, displayName: data.businessName }));
       }
     });
-    const unsubSub = MarqeiService.subscribeToSubscription(currentUid, setSubscription);
+    const unsubSub = MarqeiService.subscribeToSubscription(
+      currentUid,
+      (sub) => {
+        setSubscription(sub);
+        setIsSubscriptionLoaded(true);
+      },
+      {
+        email: authMetaRef.current.email,
+        displayName: authMetaRef.current.displayName,
+        trialDays: appConfigRef.current.trialDays
+      },
+      () => {
+        setIsSubscriptionLoaded(true);
+      }
+    );
     const unsubCfg = MarqeiService.subscribeToAppConfig(setAppConfig);
 
     return () => {
@@ -260,13 +296,22 @@ export default function App() {
     photoUrl?: string,
     emailVerified = true
   ) => {
+    const resolvedName = (displayName || userEmail.split('@')[0] || 'Meu Negócio').trim();
+    authMetaRef.current = {
+      email: userEmail.trim(),
+      displayName: resolvedName,
+      photoUrl: (photoUrl || '').trim()
+    };
+    if (currentUid !== userUid) {
+      setIsSubscriptionLoaded(false);
+    }
     setCurrentUid(userUid);
     setIsEmailVerified(emailVerified);
     setProfile((prev) => ({
       ...prev,
       id: userUid,
       email: userEmail,
-      displayName: displayName || userEmail.split('@')[0] || 'Meu Negócio',
+      displayName: resolvedName,
       photoUrl: photoUrl || prev.photoUrl
     }));
     setCurrentRole('dono');
@@ -279,8 +324,10 @@ export default function App() {
     } catch (e) {
       console.warn('Erro ao deslogar:', e);
     }
+    authMetaRef.current = { email: '', displayName: '', photoUrl: '' };
     setCurrentUid(null);
     setIsEmailVerified(false);
+    setIsSubscriptionLoaded(false);
     setProfile(INITIAL_USER_PROFILE);
     setSettings(INITIAL_SETTINGS);
     setSubscription(INITIAL_SUBSCRIPTION);
@@ -992,6 +1039,7 @@ export default function App() {
     updates: {
       status: SubscriptionData['status'];
       validUntil: number;
+      trialEndDate?: number;
       planType: string;
       notes: string;
     }
@@ -999,12 +1047,20 @@ export default function App() {
     await MarqeiService.adminUpdateSubscription(targetUserId, updates);
   };
 
+  const handleRefreshAccess = async () => {
+    if (!currentUid) return;
+    const latest = await MarqeiService.getSubscriptionOnce(currentUid);
+    if (latest) {
+      setSubscription(latest);
+    }
+  };
+
   const handleUpdateAppConfig = async (config: AppConfigPayment) => {
     setAppConfig(config);
     await MarqeiService.updateAppConfig(config);
   };
 
-  if (isAuthLoading) {
+  if (isAuthLoading || (isAuthenticated && currentUid && isFirebaseLive && !isSubscriptionLoaded && !isAdmin)) {
     return (
       <div className="min-h-screen bg-[#FFFDF9] flex flex-col items-center justify-center p-6">
         <div className="w-10 h-10 rounded-full border-3 border-[#FFEAD5] border-t-[#FF6B00] animate-spin" />
@@ -1015,6 +1071,19 @@ export default function App() {
 
   if (!isAuthenticated || !currentUid) {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  if (!isSubscriptionAccessAllowed(subscription, isAdmin)) {
+    return (
+      <BlockedAccessView
+        subscription={subscription}
+        appConfig={appConfig}
+        userEmail={profile.email}
+        onReportPayment={handleReportPixPayment}
+        onRefreshAccess={handleRefreshAccess}
+        onLogout={handleLogout}
+      />
+    );
   }
 
   const canToggleRole = isAdmin;

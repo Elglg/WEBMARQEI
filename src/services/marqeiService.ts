@@ -6,6 +6,7 @@ import {
   deleteDoc,
   onSnapshot,
   query,
+  getDoc,
   getDocs,
   where,
   serverTimestamp,
@@ -1147,23 +1148,137 @@ export class MarqeiService {
     await updateDoc(doc(db, 'public_booking', cleanSlug, 'requests', requestId), updates);
   }
 
-  // ==================== SUBSCRIPTION, ADMIN & APP CONFIG ====================
+  // ==================== USER PROFILE & SUBSCRIPTION, ADMIN & APP CONFIG ====================
+  public static async syncUserProfile(
+    userId: string,
+    email: string,
+    displayName: string,
+    photoUrl: string
+  ): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    try {
+      await setDoc(
+        doc(db, 'users', userId),
+        {
+          displayName: (displayName || email.split('@')[0] || 'Usuário').trim(),
+          email: (email || '').trim(),
+          photoUrl: (photoUrl || '').trim(),
+          updatedAt: Date.now()
+        },
+        { merge: true }
+      );
+    } catch (e) {
+      console.warn('Erro ao sincronizar perfil do usuário:', e);
+    }
+  }
+
   public static subscribeToSubscription(
     userId: string,
-    onData: (sub: SubscriptionData) => void
+    onData: (sub: SubscriptionData) => void,
+    userMeta?: { email?: string; displayName?: string; trialDays?: number },
+    onError?: (err: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
+    let createdInitial = false;
+
     try {
       const docRef = doc(db, 'subscriptions', userId);
-      return onSnapshot(docRef, (docSnap) => {
-        if (docSnap.exists()) {
-          onData(docSnap.data() as SubscriptionData);
+      return onSnapshot(
+        docRef,
+        async (docSnap) => {
+          if (docSnap.exists()) {
+            const raw = docSnap.data() as Record<string, any>;
+            const parsedTrialStart =
+              raw.trialStartDate !== undefined && raw.trialStartDate !== null
+                ? Number(raw.trialStartDate)
+                : NaN;
+            const trialStartDate = Number.isFinite(parsedTrialStart)
+              ? parsedTrialStart
+              : Date.now();
+            const parsedTrialEnd =
+              raw.trialEndDate !== undefined && raw.trialEndDate !== null
+                ? Number(raw.trialEndDate)
+                : NaN;
+            const trialEndDate = Number.isFinite(parsedTrialEnd)
+              ? parsedTrialEnd
+              : trialStartDate + 7 * 86400000;
+            const sub: SubscriptionData = {
+              userId: String(raw.userId || userId),
+              userEmail: String(raw.userEmail || userMeta?.email || ''),
+              userName: String(raw.userName || userMeta?.displayName || ''),
+              status: (raw.status as SubscriptionData['status']) || 'trial',
+              planType: String(raw.planType || 'trial'),
+              trialStartDate,
+              trialEndDate,
+              validUntil: Number(raw.validUntil) || 0,
+              paymentReported: Boolean(raw.paymentReported),
+              paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+              notes: String(raw.notes || ''),
+              updatedAt: Number(raw.updatedAt) || Date.now()
+            };
+            onData(sub);
+
+            if (
+              userId !== KAROL_PROTECTED_UID &&
+              ((!raw.userEmail && userMeta?.email) || (!raw.userName && userMeta?.displayName))
+            ) {
+              try {
+                await setDoc(
+                  docRef,
+                  {
+                    userId,
+                    userEmail: sub.userEmail,
+                    userName: sub.userName,
+                    updatedAt: Date.now()
+                  },
+                  { merge: true }
+                );
+              } catch {
+                // ignora atualização complementar se não permitida
+              }
+            }
+          } else {
+            const now = Date.now();
+            const days = Math.max(1, Number(userMeta?.trialDays) || 7);
+            const sevenDaysMs = days * 86400000;
+            const initialSub: SubscriptionData = {
+              userId,
+              userEmail: (userMeta?.email || '').trim(),
+              userName: (userMeta?.displayName || userMeta?.email?.split('@')[0] || 'Usuário').trim(),
+              status: 'trial',
+              trialStartDate: now,
+              trialEndDate: now + sevenDaysMs,
+              validUntil: 0,
+              planType: 'trial',
+              paymentReported: false,
+              notes: `Período de teste inicial de ${days} dias`,
+              updatedAt: now
+            };
+            onData(initialSub);
+
+            if (!createdInitial && userId !== KAROL_PROTECTED_UID) {
+              createdInitial = true;
+              try {
+                await setDoc(docRef, initialSub, { merge: true });
+              } catch (e) {
+                console.warn('Erro ao criar documento de teste de 7 dias:', e);
+              }
+            }
+          }
+        },
+        (err) => {
+          console.warn('Erro ao escutar assinatura:', err);
+          onError?.(err);
         }
-      });
+      );
     } catch (e) {
-      console.warn('Erro ao escutar assinatura:', e);
+      console.warn('Erro ao iniciar listener de assinatura:', e);
+      onError?.(e);
       return () => {};
     }
   }
@@ -1178,10 +1293,28 @@ export class MarqeiService {
         (snapshot) => {
           const list: SubscriptionData[] = [];
           snapshot.forEach((docSnap) => {
-            const raw = docSnap.data() as SubscriptionData;
-            list.push({ ...raw, userId: raw.userId || docSnap.id });
+            const raw = docSnap.data() as Record<string, any>;
+            list.push({
+              userId: String(raw.userId || docSnap.id),
+              userEmail: String(raw.userEmail || ''),
+              userName: String(raw.userName || ''),
+              status: (raw.status as SubscriptionData['status']) || 'trial',
+              planType: String(raw.planType || 'trial'),
+              trialStartDate: Number(raw.trialStartDate) || 0,
+              trialEndDate: Number(raw.trialEndDate) || 0,
+              validUntil: Number(raw.validUntil) || 0,
+              paymentReported: Boolean(raw.paymentReported),
+              paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+              notes: String(raw.notes || ''),
+              updatedAt: Number(raw.updatedAt) || 0
+            });
           });
-          list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          list.sort((a, b) => {
+            if (Boolean(a.paymentReported) !== Boolean(b.paymentReported)) {
+              return a.paymentReported ? -1 : 1;
+            }
+            return (b.updatedAt || 0) - (a.updatedAt || 0);
+          });
           onData(list);
         },
         (err) => console.warn('Erro ao listar assinaturas (Admin):', err)
@@ -1192,11 +1325,39 @@ export class MarqeiService {
     }
   }
 
+  public static async getSubscriptionOnce(userId: string): Promise<SubscriptionData | null> {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db || !userId) return null;
+    try {
+      const docSnap = await getDoc(doc(db, 'subscriptions', userId));
+      if (!docSnap.exists()) return null;
+      const raw = docSnap.data() as Record<string, any>;
+      return {
+        userId: String(raw.userId || userId),
+        userEmail: String(raw.userEmail || ''),
+        userName: String(raw.userName || ''),
+        status: (raw.status as SubscriptionData['status']) || 'trial',
+        planType: String(raw.planType || 'trial'),
+        trialStartDate: Number(raw.trialStartDate) || 0,
+        trialEndDate: Number(raw.trialEndDate) || 0,
+        validUntil: Number(raw.validUntil) || 0,
+        paymentReported: Boolean(raw.paymentReported),
+        paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+        notes: String(raw.notes || ''),
+        updatedAt: Number(raw.updatedAt) || Date.now()
+      };
+    } catch (e) {
+      console.warn('Erro ao consultar assinatura:', e);
+      return null;
+    }
+  }
+
   public static async adminUpdateSubscription(
     targetUserId: string,
     updates: {
       status: SubscriptionData['status'];
       validUntil: number;
+      trialEndDate?: number;
       planType: string;
       notes: string;
     }
@@ -1205,18 +1366,19 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    await setDoc(
-      doc(db, 'subscriptions', targetUserId),
-      {
-        status: updates.status,
-        validUntil: updates.validUntil,
-        planType: updates.planType,
-        notes: updates.notes,
-        paymentReported: false,
-        updatedAt: Date.now()
-      },
-      { merge: true }
-    );
+    const payload: Record<string, any> = {
+      status: updates.status,
+      validUntil: updates.validUntil,
+      planType: updates.planType,
+      notes: updates.notes,
+      paymentReported: false,
+      updatedAt: Date.now()
+    };
+    if (updates.trialEndDate !== undefined) {
+      payload.trialEndDate = updates.trialEndDate;
+    }
+
+    await setDoc(doc(db, 'subscriptions', targetUserId), payload, { merge: true });
   }
 
   public static subscribeToAppConfig(onData: (config: AppConfigPayment) => void) {
