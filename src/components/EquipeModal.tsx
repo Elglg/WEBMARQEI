@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   X,
   Users,
@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Professional } from '../types/marqei';
 import { PROFESSIONAL_PALETTE_HEX } from '../utils/marqeiUtils';
+import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface EquipeModalProps {
   isOpen: boolean;
@@ -51,6 +52,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
@@ -96,6 +98,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     const trimmed = name.trim();
     if (!trimmed) {
       setErrorMsg('Informe o nome do profissional.');
+      nameInputRef.current?.focus();
       return;
     }
     const pct = Math.min(100, Math.max(0, parseFloat(commissionText.replace(',', '.')) || 0));
@@ -121,6 +124,8 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
+
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] flex flex-col">
         <div className="sticky top-0 bg-white/95 backdrop-blur-xs z-10 px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
@@ -271,24 +276,30 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
               )}
             </>
           ) : (
-            <form onSubmit={handleSave} className="space-y-4">
-              {errorMsg && (
-                <div className="p-3 rounded-xl bg-[#FDE8E8] text-[#C62828] text-xs font-semibold">
-                  {errorMsg}
-                </div>
-              )}
-
+            <form noValidate onSubmit={handleSave} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-[#26262E] mb-1">
+                <label
+                  className={`block text-xs font-semibold mb-1 ${
+                    errorMsg ? 'text-[#C62828]' : 'text-[#26262E]'
+                  }`}
+                >
                   Nome do profissional *
                 </label>
                 <input
+                  ref={nameInputRef}
                   type="text"
                   required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (errorMsg) setErrorMsg('');
+                  }}
                   placeholder="Ex: Ana Paula, Juliana..."
-                  className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3.5 py-2.5 text-sm text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A]"
+                  className={`w-full bg-white rounded-xl px-3.5 py-2.5 text-sm text-[#0F0F12] focus:outline-none ${
+                    errorMsg
+                      ? 'border-2 border-[#C62828]'
+                      : 'border border-[#D6D6DC] focus:border-[#FF7A1A]'
+                  }`}
                 />
               </div>
 

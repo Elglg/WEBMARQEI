@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Plus,
@@ -8,9 +8,9 @@ import {
   ChevronDown,
   Search,
   Check,
-  Trash2,
-  AlertCircle
+  Trash2
 } from 'lucide-react';
+import { ErrorPopupToast } from './ErrorPopupToast';
 import {
   Appointment,
   AppointmentServiceEntry,
@@ -105,7 +105,12 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   const [selectedProfessionalId, setSelectedProfessionalId] = useState('');
   const [commissionText, setCommissionText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorField, setErrorField] = useState<'client' | 'service' | 'datetime' | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const clientSectionRef = useRef<HTMLDivElement | null>(null);
+  const serviceSectionRef = useRef<HTMLDivElement | null>(null);
+  const dateTimeSectionRef = useRef<HTMLDivElement | null>(null);
 
   const activeProfessionals = useMemo(
     () => professionals.filter((p) => p.active),
@@ -115,6 +120,7 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
+    setErrorField(null);
     setIsClientPickerOpen(false);
     setIsServicePickerOpen(false);
 
@@ -186,11 +192,39 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
     setMinutes(sumDur % 60);
   };
 
+  const scrollToErrorField = (field: 'client' | 'service' | 'datetime') => {
+    const targetRef =
+      field === 'client'
+        ? clientSectionRef
+        : field === 'service'
+        ? serviceSectionRef
+        : dateTimeSectionRef;
+    requestAnimationFrame(() => {
+      targetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
+  const triggerFieldError = (field: 'client' | 'service' | 'datetime', message: string) => {
+    setErrorField(field);
+    setErrorMsg(message);
+    if (field === 'client' && activeClients.length > 0 && !clientId) {
+      setIsClientPickerOpen(true);
+    }
+    if (field === 'service') {
+      setIsServicePickerOpen(true);
+    }
+    scrollToErrorField(field);
+  };
+
   const handleAddService = (entry: AppointmentServiceEntry) => {
     const next = [...selectedServices, entry];
     setSelectedServices(next);
     syncTotalsFromServices(next);
     setIsServicePickerOpen(false);
+    if (errorField === 'service') {
+      setErrorField(null);
+      setErrorMsg('');
+    }
   };
 
   const handleRemoveService = (idx: number) => {
@@ -205,9 +239,11 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
     e.preventDefault();
     if (isSubmitting) return;
     setErrorMsg('');
+    setErrorField(null);
 
     if (!clientId) {
-      setErrorMsg(
+      triggerFieldError(
+        'client',
         activeClients.length === 0
           ? 'Cadastre um cliente antes de agendar.'
           : 'Selecione um cliente antes de agendar.'
@@ -218,12 +254,20 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
     const finalClientId = clientId;
     const chosenClientObj = clients.find((c) => c.id === finalClientId);
     if (!editingAppointment && chosenClientObj?.archived) {
-      setErrorMsg('Cliente arquivado. Restaure o cliente antes de criar um novo agendamento.');
+      triggerFieldError(
+        'client',
+        'Cliente arquivado. Restaure o cliente antes de criar um novo agendamento.'
+      );
       return;
     }
 
     if (selectedServices.length === 0 && !customServiceName.trim()) {
-      setErrorMsg('Selecione ao menos um serviço.');
+      triggerFieldError('service', 'Selecione ao menos um serviço.');
+      return;
+    }
+
+    if (!date || !time) {
+      triggerFieldError('datetime', 'Informe a data e o horário do agendamento.');
       return;
     }
 
@@ -254,7 +298,7 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
       selectedProfessionalId || null
     );
     if (conflict) {
-      setErrorMsg(conflict);
+      triggerFieldError('datetime', conflict);
       return;
     }
 
@@ -306,6 +350,13 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <ErrorPopupToast
+        message={errorMsg}
+        actionLabel={errorField ? 'Ir para o campo' : undefined}
+        onAction={errorField ? () => scrollToErrorField(errorField) : undefined}
+        onClose={() => setErrorMsg('')}
+      />
+
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] flex flex-col">
         <div className="sticky top-0 bg-white/95 backdrop-blur-xs z-20 px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between">
           <h2 className="text-xl font-bold text-[#0F0F12] tracking-tight">
@@ -320,22 +371,25 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-[#FDE8E8] border border-[#C62828]/30 text-[#C62828] text-xs font-semibold flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
+        <form noValidate onSubmit={handleSubmit} className="p-6 space-y-5">
           {/* 1. CLIENTE */}
-          <div>
-            <label className="block text-xs font-semibold text-[#26262E] mb-1.5">Cliente</label>
+          <div ref={clientSectionRef}>
+            <label
+              className={`block text-xs font-semibold mb-1.5 ${
+                errorField === 'client' ? 'text-[#C62828]' : 'text-[#26262E]'
+              }`}
+            >
+              Cliente {errorField === 'client' && '· Obrigatório'}
+            </label>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setIsClientPickerOpen(!isClientPickerOpen)}
-                className="flex-1 bg-white border border-[#D6D6DC] rounded-2xl px-4 py-3.5 flex items-center justify-between text-sm cursor-pointer hover:border-[#FF7A1A] transition text-left"
+                className={`flex-1 bg-white rounded-2xl px-4 py-3.5 flex items-center justify-between text-sm cursor-pointer transition text-left ${
+                  errorField === 'client'
+                    ? 'border-2 border-[#C62828] ring-2 ring-[#C62828]/15'
+                    : 'border border-[#D6D6DC] hover:border-[#FF7A1A]'
+                }`}
               >
                 <span
                   className={
@@ -402,6 +456,10 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                       onClick={() => {
                         setClientId(c.id);
                         setIsClientPickerOpen(false);
+                        if (errorField === 'client') {
+                          setErrorField(null);
+                          setErrorMsg('');
+                        }
                       }}
                       className="w-full p-3 flex items-center justify-between hover:bg-[#FFF0E2]/50 cursor-pointer transition text-left text-xs"
                     >
@@ -417,9 +475,22 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
           )}
 
           {/* 2. SERVIÇOS DO AGENDAMENTO (Multi-serviço como no Android) */}
-          <div className="border border-[#D6D6DC] rounded-2xl p-4 bg-white space-y-2.5">
+          <div
+            ref={serviceSectionRef}
+            className={`rounded-2xl p-4 bg-white space-y-2.5 transition ${
+              errorField === 'service'
+                ? 'border-2 border-[#C62828] ring-2 ring-[#C62828]/15'
+                : 'border border-[#D6D6DC]'
+            }`}
+          >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#0F0F12]">Serviços do agendamento</span>
+              <span
+                className={`text-xs font-semibold ${
+                  errorField === 'service' ? 'text-[#C62828]' : 'text-[#0F0F12]'
+                }`}
+              >
+                Serviços do agendamento {errorField === 'service' && '· Selecione ao menos 1'}
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -434,7 +505,9 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
             </div>
 
             {selectedServices.length === 0 ? (
-              <p className="text-xs text-[#4A4A56]">Selecione um serviço (toque abaixo para escolher)</p>
+              <p className={`text-xs ${errorField === 'service' ? 'text-[#C62828] font-medium' : 'text-[#4A4A56]'}`}>
+                Selecione um serviço (toque abaixo para escolher)
+              </p>
             ) : (
               <div className="space-y-1.5">
                 {selectedServices.map((item, idx) => (
@@ -544,11 +617,23 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
           )}
 
           {/* 3. DATA E HORA */}
-          <div>
-            <h3 className="text-xs font-semibold text-[#26262E] mb-2">Quando será o serviço?</h3>
+          <div ref={dateTimeSectionRef}>
+            <h3
+              className={`text-xs font-semibold mb-2 ${
+                errorField === 'datetime' ? 'text-[#C62828]' : 'text-[#26262E]'
+              }`}
+            >
+              Quando será o serviço? {errorField === 'datetime' && '· Ajuste data/horário'}
+            </h3>
 
             <div className="grid grid-cols-2 gap-3">
-              <div className="bg-white border border-[#D6D6DC] rounded-2xl p-3.5">
+              <div
+                className={`bg-white rounded-2xl p-3.5 transition ${
+                  errorField === 'datetime'
+                    ? 'border-2 border-[#C62828] ring-2 ring-[#C62828]/15'
+                    : 'border border-[#D6D6DC]'
+                }`}
+              >
                 <p className="text-[11px] font-medium text-[#4A4A56] mb-1">Data (DIA/MÊS/ANO)</p>
                 <div className="flex items-center gap-2">
                   <CalendarIcon className="w-4 h-4 text-[#FF7A1A] shrink-0" />
@@ -556,13 +641,25 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                     type="date"
                     required
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
+                    onChange={(e) => {
+                      setDate(e.target.value);
+                      if (errorField === 'datetime') {
+                        setErrorField(null);
+                        setErrorMsg('');
+                      }
+                    }}
                     className="w-full text-xs font-bold text-[#0F0F12] bg-transparent focus:outline-none cursor-pointer"
                   />
                 </div>
               </div>
 
-              <div className="bg-white border border-[#D6D6DC] rounded-2xl p-3.5">
+              <div
+                className={`bg-white rounded-2xl p-3.5 transition ${
+                  errorField === 'datetime'
+                    ? 'border-2 border-[#C62828] ring-2 ring-[#C62828]/15'
+                    : 'border border-[#D6D6DC]'
+                }`}
+              >
                 <p className="text-[11px] font-medium text-[#4A4A56] mb-1">Hora (24h)</p>
                 <div className="flex items-center gap-2">
                   <Clock className="w-4 h-4 text-[#FF7A1A] shrink-0" />
@@ -570,7 +667,13 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                     type="time"
                     required
                     value={time}
-                    onChange={(e) => setTime(e.target.value)}
+                    onChange={(e) => {
+                      setTime(e.target.value);
+                      if (errorField === 'datetime') {
+                        setErrorField(null);
+                        setErrorMsg('');
+                      }
+                    }}
                     className="w-full text-xs font-bold text-[#0F0F12] bg-transparent focus:outline-none cursor-pointer"
                   />
                 </div>
@@ -586,7 +689,13 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                     <button
                       key={slot}
                       type="button"
-                      onClick={() => setTime(slot)}
+                      onClick={() => {
+                        setTime(slot);
+                        if (errorField === 'datetime') {
+                          setErrorField(null);
+                          setErrorMsg('');
+                        }
+                      }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition cursor-pointer tabular-nums ${
                         isSelected
                           ? 'bg-[#FF7A1A] text-white'

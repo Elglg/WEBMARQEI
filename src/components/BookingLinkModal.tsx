@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Link as LinkIcon,
@@ -9,6 +9,7 @@ import {
   BellRing,
   ChevronRight
 } from 'lucide-react';
+import { ErrorPopupToast } from './ErrorPopupToast';
 import { BusinessSettings } from '../types/marqei';
 import {
   buildBookingUrl,
@@ -74,7 +75,12 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const [showAdvancedHost, setShowAdvancedHost] = useState(false);
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorField, setErrorField] = useState<'slug' | 'hours' | 'days' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  const slugInputRef = useRef<HTMLInputElement | null>(null);
+  const hoursSectionRef = useRef<HTMLDivElement | null>(null);
+  const daysSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -92,6 +98,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     setBaseUrl(settings.bookingBaseUrl || '');
     setShowAdvancedHost(Boolean(settings.bookingBaseUrl?.trim()));
     setErrorMsg('');
+    setErrorField(null);
     setCopied(false);
   }, [isOpen, settings, userUid]);
 
@@ -119,16 +126,30 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
+    setErrorField(null);
     if (!slugValid) {
+      setErrorField('slug');
       setErrorMsg('Use um endereço válido com 4 a 40 letras minúsculas, números ou hífen.');
+      requestAnimationFrame(() => {
+        slugInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        slugInputRef.current?.focus();
+      });
       return;
     }
     if (!isValidHourMinute(startHour) || !isValidHourMinute(endHour)) {
+      setErrorField('hours');
       setErrorMsg('Informe abertura e fechamento no formato HH:mm (ex: 08:00).');
+      requestAnimationFrame(() => {
+        hoursSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
       return;
     }
     if (workingDays.length === 0) {
+      setErrorField('days');
       setErrorMsg('Selecione pelo menos um dia de atendimento.');
+      requestAnimationFrame(() => {
+        daysSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
       return;
     }
 
@@ -153,6 +174,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
+
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] flex flex-col">
         <div className="sticky top-0 bg-white/95 backdrop-blur-xs z-10 px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
@@ -173,7 +196,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
           {pendingRequestsCount > 0 && (
             <button
               type="button"
@@ -191,12 +214,6 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
               </div>
               <ChevronRight className="w-4 h-4 text-[#D95500] shrink-0" />
             </button>
-          )}
-
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-[#FDE8E8] text-[#C62828] text-xs font-semibold">
-              {errorMsg}
-            </div>
           )}
 
           {/* Switch principal */}
@@ -277,16 +294,29 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
 
           {/* Slug */}
           <div>
-            <label className="block text-xs font-semibold text-[#26262E] mb-1">
+            <label
+              className={`block text-xs font-semibold mb-1 ${
+                errorField === 'slug' ? 'text-[#C62828]' : 'text-[#26262E]'
+              }`}
+            >
               Identificador do link (slug)
             </label>
             <input
+              ref={slugInputRef}
               type="text"
               value={slugText}
-              onChange={(e) => setSlugText(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+              onChange={(e) => {
+                setSlugText(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                if (errorField === 'slug') {
+                  setErrorField(null);
+                  setErrorMsg('');
+                }
+              }}
               placeholder="ex: studio-maria"
-              className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm font-semibold text-[#0F0F12] focus:outline-none ${
-                slugValid ? 'border-[#D6D6DC] focus:border-[#FF7A1A]' : 'border-[#C62828]'
+              className={`w-full bg-white rounded-xl px-3.5 py-2.5 text-sm font-semibold text-[#0F0F12] focus:outline-none ${
+                slugValid && errorField !== 'slug'
+                  ? 'border border-[#D6D6DC] focus:border-[#FF7A1A]'
+                  : 'border-2 border-[#C62828]'
               }`}
             />
             {!slugValid && (
@@ -297,8 +327,12 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
           </div>
 
           {/* Dias de atendimento */}
-          <div>
-            <label className="block text-xs font-bold text-[#0F0F12] mb-2">
+          <div ref={daysSectionRef}>
+            <label
+              className={`block text-xs font-bold mb-2 ${
+                errorField === 'days' ? 'text-[#C62828]' : 'text-[#0F0F12]'
+              }`}
+            >
               Dias de atendimento
             </label>
             <div className="flex flex-wrap gap-1.5">
@@ -308,16 +342,22 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
                   <button
                     key={day.num}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       setWorkingDays((prev) =>
                         selected
                           ? prev.filter((d) => d !== day.num)
                           : [...prev, day.num].sort((a, b) => a - b)
-                      )
-                    }
+                      );
+                      if (errorField === 'days') {
+                        setErrorField(null);
+                        setErrorMsg('');
+                      }
+                    }}
                     className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition cursor-pointer border ${
                       selected
                         ? 'bg-[#FF7A1A] text-white border-[#FF7A1A]'
+                        : errorField === 'days'
+                        ? 'bg-[#FDE8E8]/50 text-[#C62828] border-[#C62828]'
                         : 'bg-[#F6F6F8] text-[#0F0F12] border-[#D6D6DC]'
                     }`}
                   >
@@ -329,27 +369,51 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
           </div>
 
           {/* Horários */}
-          <div className="grid grid-cols-2 gap-3">
+          <div ref={hoursSectionRef} className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-[#26262E] mb-1">
+              <label
+                className={`block text-xs font-semibold mb-1 ${
+                  errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
+                }`}
+              >
                 Abertura (HH:mm)
               </label>
               <input
                 type="time"
                 value={startHour}
-                onChange={(e) => setStartHour(e.target.value)}
-                className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums"
+                onChange={(e) => {
+                  setStartHour(e.target.value);
+                  if (errorField === 'hours') {
+                    setErrorField(null);
+                    setErrorMsg('');
+                  }
+                }}
+                className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
+                  errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                }`}
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[#26262E] mb-1">
+              <label
+                className={`block text-xs font-semibold mb-1 ${
+                  errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
+                }`}
+              >
                 Fechamento (HH:mm)
               </label>
               <input
                 type="time"
                 value={endHour}
-                onChange={(e) => setEndHour(e.target.value)}
-                className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums"
+                onChange={(e) => {
+                  setEndHour(e.target.value);
+                  if (errorField === 'hours') {
+                    setErrorField(null);
+                    setErrorMsg('');
+                  }
+                }}
+                className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
+                  errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                }`}
               />
             </div>
           </div>

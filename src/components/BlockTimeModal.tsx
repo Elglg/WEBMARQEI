@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, Ban, Calendar, Clock, Trash2 } from 'lucide-react';
 import { BlockedTime } from '../types/marqei';
 import { parseTimeMinutes } from '../utils/marqeiUtils';
+import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface BlockTimeModalProps {
   isOpen: boolean;
@@ -64,6 +65,8 @@ export const BlockTimeModal: React.FC<BlockTimeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <ErrorPopupToast message={error} onClose={() => setError('')} />
+
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] p-5 sm:p-6">
         <div className="flex items-center justify-between pb-3 border-b border-gray-100">
           <h3 className="text-lg font-bold text-[#0F0F12] flex items-center gap-2">
@@ -78,22 +81,23 @@ export const BlockTimeModal: React.FC<BlockTimeModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-          {error && (
-            <div className="p-3 rounded-xl bg-[#FDE8E8] text-[#C62828] text-xs font-semibold">
-              {error}
-            </div>
-          )}
-
+        <form noValidate onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div>
             <label className="block text-xs font-semibold text-[#26262E] mb-1">Data</label>
-            <div className="flex items-center gap-2 bg-[#F6F6F8] border border-[#D6D6DC] rounded-xl px-3 py-2.5">
+            <div
+              className={`flex items-center gap-2 bg-[#F6F6F8] rounded-xl px-3 py-2.5 ${
+                error && !date ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+              }`}
+            >
               <Calendar className="w-4 h-4 text-[#FF7A1A]" />
               <input
                 type="date"
                 required
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  if (error) setError('');
+                }}
                 className="w-full bg-transparent text-sm font-semibold text-[#0F0F12] focus:outline-none"
               />
             </div>
@@ -102,26 +106,40 @@ export const BlockTimeModal: React.FC<BlockTimeModalProps> = ({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-[#26262E] mb-1">Início</label>
-              <div className="flex items-center gap-2 bg-[#F6F6F8] border border-[#D6D6DC] rounded-xl px-3 py-2.5">
+              <div
+                className={`flex items-center gap-2 bg-[#F6F6F8] rounded-xl px-3 py-2.5 ${
+                  error ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                }`}
+              >
                 <Clock className="w-4 h-4 text-[#FF7A1A]" />
                 <input
                   type="time"
                   required
                   value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
+                  onChange={(e) => {
+                    setStartTime(e.target.value);
+                    if (error) setError('');
+                  }}
                   className="w-full bg-transparent text-sm font-semibold text-[#0F0F12] focus:outline-none"
                 />
               </div>
             </div>
             <div>
               <label className="block text-xs font-semibold text-[#26262E] mb-1">Fim</label>
-              <div className="flex items-center gap-2 bg-[#F6F6F8] border border-[#D6D6DC] rounded-xl px-3 py-2.5">
+              <div
+                className={`flex items-center gap-2 bg-[#F6F6F8] rounded-xl px-3 py-2.5 ${
+                  error ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                }`}
+              >
                 <Clock className="w-4 h-4 text-[#FF7A1A]" />
                 <input
                   type="time"
                   required
                   value={endTime}
-                  onChange={(e) => setEndTime(e.target.value)}
+                  onChange={(e) => {
+                    setEndTime(e.target.value);
+                    if (error) setError('');
+                  }}
                   className="w-full bg-transparent text-sm font-semibold text-[#0F0F12] focus:outline-none"
                 />
               </div>
