@@ -1,0 +1,152 @@
+import React from 'react';
+import { User, Pencil, Bell, BellRing, Cloud, LogOut, Shield } from 'lucide-react';
+import { UserBusinessProfile, UserRole } from '../types/marqei';
+
+interface MobileHeaderProps {
+  profile: UserBusinessProfile;
+  subtitle: string;
+  currentRole: UserRole;
+  canToggleRole: boolean;
+  isAdmin?: boolean;
+  trialDaysRemaining?: number | null;
+  pendingOnlineRequestsCount?: number;
+  onEditBusiness: () => void;
+  onOpenOwnerPanel: () => void;
+  onOpenPix?: () => void;
+  onOpenOnlineRequests?: () => void;
+  onOpenNotifications: () => void;
+  onOpenSyncModal: () => void;
+  onToggleRole: () => void;
+  onLogout: () => void;
+}
+
+export const MobileHeader: React.FC<MobileHeaderProps> = ({
+  profile,
+  subtitle,
+  currentRole,
+  canToggleRole,
+  isAdmin = false,
+  trialDaysRemaining = null,
+  pendingOnlineRequestsCount = 0,
+  onEditBusiness,
+  onOpenOwnerPanel,
+  onOpenPix,
+  onOpenOnlineRequests,
+  onOpenNotifications,
+  onOpenSyncModal,
+  onToggleRole,
+  onLogout
+}) => {
+  const isOwner = currentRole === 'dono';
+
+  return (
+    <header className="bg-white border-b border-[#D6D6DC]/80 px-4 py-3 sticky top-0 z-30">
+      <div className="flex items-center justify-between gap-2 max-w-4xl mx-auto">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-full bg-[#FFF0E2] flex items-center justify-center text-[#D95500] shrink-0">
+            <User className="w-5 h-5" />
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h1 className="font-bold text-[#0F0F12] text-base leading-tight truncate">
+                {profile.displayName || 'Meu Negócio'}
+              </h1>
+              <button
+                type="button"
+                onClick={onEditBusiness}
+                className="p-1 text-[#FF7A1A] hover:bg-[#FFF0E2] rounded-lg transition cursor-pointer shrink-0"
+                title="Editar nome do negócio"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <p className="text-xs text-[#4A4A56] truncate max-w-[180px] sm:max-w-xs mt-0.5">
+              {isOwner ? subtitle || 'Você está no seu painel de clientes' : 'Painel de Atendimento'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isOwner && trialDaysRemaining !== null && trialDaysRemaining > 0 && onOpenPix && (
+            <button
+              type="button"
+              onClick={onOpenPix}
+              className="px-2.5 h-9 rounded-xl bg-[#FFF0E2] hover:bg-[#ffe4cc] border border-[#FF7A1A]/40 text-[#D95500] text-xs font-bold transition cursor-pointer tabular-nums"
+              title="Assinar MARQEI via Pix"
+            >
+              {trialDaysRemaining}d teste
+            </button>
+          )}
+
+          {isOwner && pendingOnlineRequestsCount > 0 && onOpenOnlineRequests && (
+            <button
+              type="button"
+              onClick={onOpenOnlineRequests}
+              className="relative w-10 h-10 rounded-xl bg-[#FFF0E2] hover:bg-[#ffe4cc] border border-[#FF7A1A]/50 flex items-center justify-center text-[#D95500] transition cursor-pointer"
+              title={`${pendingOnlineRequestsCount} solicitação(ões) de agendamento online`}
+            >
+              <BellRing className="w-4 h-4" />
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C62828] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {pendingOnlineRequestsCount}
+              </span>
+            </button>
+          )}
+
+          {isOwner && isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenOwnerPanel}
+              className="w-10 h-10 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-200 flex items-center justify-center text-amber-800 transition cursor-pointer"
+              title="Painel do Dono (Admin)"
+            >
+              <Shield className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
+            title="Configurar notificações"
+          >
+            <Bell className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenSyncModal}
+            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
+            title="Sincronização em Nuvem"
+          >
+            <Cloud className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-[#FDE8E8] border border-[#D6D6DC]/70 flex items-center justify-center text-[#4A4A56] hover:text-[#C62828] transition cursor-pointer"
+            title="Sair da Conta"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {canToggleRole && (
+        <div className="max-w-4xl mx-auto mt-2 pt-1.5 border-t border-gray-100 flex items-center justify-between text-[11px] text-[#4A4A56]">
+          <span className="font-semibold">
+            Perfil: {isOwner ? 'Dono (Painel Completo)' : 'Profissional (Painel do Dono Oculto)'}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleRole}
+            className="text-[#D95500] font-bold hover:underline cursor-pointer"
+          >
+            {isOwner ? 'Alternar p/ Profissional' : 'Alternar p/ Dono'}
+          </button>
+        </div>
+      )}
+    </header>
+  );
+};

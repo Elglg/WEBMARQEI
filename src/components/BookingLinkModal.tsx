@@ -1,0 +1,460 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Link as LinkIcon,
+  Copy,
+  Check,
+  ExternalLink,
+  RefreshCw,
+  BellRing,
+  ChevronRight
+} from 'lucide-react';
+import { BusinessSettings } from '../types/marqei';
+import {
+  buildBookingUrl,
+  DEFAULT_BOOKING_HOSTING_BASE_URL,
+  generateDefaultSlug,
+  generateRandomSlug,
+  isValidHourMinute,
+  isValidSlug,
+  parseWorkingDays,
+  sanitizeSlug
+} from '../utils/marqeiUtils';
+
+interface BookingLinkModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  settings: BusinessSettings;
+  userUid: string;
+  pendingRequestsCount: number;
+  onOpenRequests: () => void;
+  onSaveConfig: (config: {
+    enabled: boolean;
+    slug: string;
+    workingDays: number[];
+    startHour: string;
+    endHour: string;
+    slotStepMinutes: number;
+    minAdvanceHours: number;
+    maxDaysAhead: number;
+    baseUrl: string;
+  }) => Promise<void>;
+  onRotateSlug: (newSlug: string) => Promise<void>;
+}
+
+const WEEK_DAYS = [
+  { num: 1, label: 'Seg' },
+  { num: 2, label: 'Ter' },
+  { num: 3, label: 'Qua' },
+  { num: 4, label: 'Qui' },
+  { num: 5, label: 'Sex' },
+  { num: 6, label: 'Sáb' },
+  { num: 7, label: 'Dom' }
+];
+
+export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
+  isOpen,
+  onClose,
+  settings,
+  userUid,
+  pendingRequestsCount,
+  onOpenRequests,
+  onSaveConfig,
+  onRotateSlug
+}) => {
+  const [enabled, setEnabled] = useState(false);
+  const [slugText, setSlugText] = useState('');
+  const [workingDays, setWorkingDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
+  const [startHour, setStartHour] = useState('08:00');
+  const [endHour, setEndHour] = useState('19:00');
+  const [slotStepMinutes, setSlotStepMinutes] = useState(30);
+  const [minAdvanceHours, setMinAdvanceHours] = useState(2);
+  const [maxDaysAhead, setMaxDaysAhead] = useState(30);
+  const [baseUrl, setBaseUrl] = useState('');
+  const [showAdvancedHost, setShowAdvancedHost] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const initialSlug = isValidSlug(settings.bookingSlug || '')
+      ? settings.bookingSlug
+      : generateDefaultSlug(settings.businessName, userUid);
+    setEnabled(Boolean(settings.onlineBookingEnabled));
+    setSlugText(initialSlug);
+    setWorkingDays(parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'));
+    setStartHour(settings.bookingStartHour || '08:00');
+    setEndHour(settings.bookingEndHour || '19:00');
+    setSlotStepMinutes(settings.bookingSlotStepMinutes || 30);
+    setMinAdvanceHours(settings.bookingMinAdvanceHours ?? 2);
+    setMaxDaysAhead(settings.bookingMaxDaysAhead || 30);
+    setBaseUrl(settings.bookingBaseUrl || '');
+    setShowAdvancedHost(Boolean(settings.bookingBaseUrl?.trim()));
+    setErrorMsg('');
+    setCopied(false);
+  }, [isOpen, settings, userUid]);
+
+  if (!isOpen) return null;
+
+  const cleanSlug = sanitizeSlug(slugText);
+  const slugValid = isValidSlug(cleanSlug);
+  const shareableUrl = buildBookingUrl(cleanSlug, baseUrl);
+
+  const handleCopy = () => {
+    if (!shareableUrl) return;
+    navigator.clipboard.writeText(shareableUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleRegenerate = async () => {
+    const next = generateRandomSlug(settings.businessName);
+    setSlugText(next);
+    if (settings.bookingSlug && isValidSlug(settings.bookingSlug)) {
+      await onRotateSlug(next);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!slugValid) {
+      setErrorMsg('Use um endereço válido com 4 a 40 letras minúsculas, números ou hífen.');
+      return;
+    }
+    if (!isValidHourMinute(startHour) || !isValidHourMinute(endHour)) {
+      setErrorMsg('Informe abertura e fechamento no formato HH:mm (ex: 08:00).');
+      return;
+    }
+    if (workingDays.length === 0) {
+      setErrorMsg('Selecione pelo menos um dia de atendimento.');
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      await onSaveConfig({
+        enabled,
+        slug: cleanSlug,
+        workingDays,
+        startHour,
+        endHour,
+        slotStepMinutes,
+        minAdvanceHours,
+        maxDaysAhead,
+        baseUrl
+      });
+      onClose();
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] flex flex-col">
+        <div className="sticky top-0 bg-white/95 backdrop-blur-xs z-10 px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#FFF0E2] text-[#D95500] flex items-center justify-center shrink-0">
+              <LinkIcon className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[#0F0F12]">Agendamento por Link</h2>
+              <p className="text-xs text-[#4A4A56]">Opcional · você decide quando ativar</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[40px] min-w-[40px] rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
+          {pendingRequestsCount > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenRequests();
+              }}
+              className="w-full p-3.5 rounded-2xl bg-[#FFF0E2] border border-[#FF7A1A] flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#ffe4cc] transition"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BellRing className="w-4 h-4 text-[#D95500] shrink-0" />
+                <span className="text-xs font-bold text-[#8A3400] truncate">
+                  {pendingRequestsCount} solicitação(ões) pendente(s) para aprovar
+                </span>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#D95500] shrink-0" />
+            </button>
+          )}
+
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-[#FDE8E8] text-[#C62828] text-xs font-semibold">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Switch principal */}
+          <div className="p-4 rounded-2xl border border-[#D6D6DC] flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-[#0F0F12]">Ativar link público</p>
+              <p className="text-xs text-[#4A4A56] mt-0.5">
+                {enabled
+                  ? 'Clientes podem visualizar serviços e solicitar horários pelo link'
+                  : 'Link desativado — ninguém consegue enviar solicitações'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEnabled((v) => !v)}
+              className={`w-12 h-6 rounded-full transition relative cursor-pointer shrink-0 ${
+                enabled ? 'bg-[#FF7A1A]' : 'bg-gray-300'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
+                  enabled ? 'left-6.5' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Link Preview */}
+          <div className="p-4 rounded-2xl bg-[#F6F6F8] border border-[#D6D6DC] space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#0F0F12]">Seu link de agendamento</span>
+              <button
+                type="button"
+                onClick={handleRegenerate}
+                className="text-xs font-bold text-[#D95500] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Novo código</span>
+              </button>
+            </div>
+
+            <div className="bg-white border border-[#D6D6DC] rounded-xl px-3 py-2.5 text-xs font-mono text-[#0F0F12] break-all">
+              {shareableUrl || 'Defina um identificador válido abaixo'}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleCopy}
+                disabled={!shareableUrl}
+                className="py-2.5 px-3 rounded-xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'Link copiado!' : 'Copiar link'}</span>
+              </button>
+
+              {shareableUrl ? (
+                <a
+                  href={shareableUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-2.5 px-3 rounded-xl bg-white hover:bg-gray-50 border border-[#D6D6DC] text-[#0F0F12] font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Abrir página</span>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="py-2.5 px-3 rounded-xl bg-white border border-[#D6D6DC] text-gray-400 font-bold text-xs opacity-50"
+                >
+                  Abrir página
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Slug */}
+          <div>
+            <label className="block text-xs font-semibold text-[#26262E] mb-1">
+              Identificador do link (slug)
+            </label>
+            <input
+              type="text"
+              value={slugText}
+              onChange={(e) => setSlugText(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+              placeholder="ex: studio-maria"
+              className={`w-full bg-white border rounded-xl px-3.5 py-2.5 text-sm font-semibold text-[#0F0F12] focus:outline-none ${
+                slugValid ? 'border-[#D6D6DC] focus:border-[#FF7A1A]' : 'border-[#C62828]'
+              }`}
+            />
+            {!slugValid && (
+              <p className="text-[11px] text-[#C62828] mt-1">
+                Use 4 a 40 caracteres (letras minúsculas, números ou hífen).
+              </p>
+            )}
+          </div>
+
+          {/* Dias de atendimento */}
+          <div>
+            <label className="block text-xs font-bold text-[#0F0F12] mb-2">
+              Dias de atendimento
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {WEEK_DAYS.map((day) => {
+                const selected = workingDays.includes(day.num);
+                return (
+                  <button
+                    key={day.num}
+                    type="button"
+                    onClick={() =>
+                      setWorkingDays((prev) =>
+                        selected
+                          ? prev.filter((d) => d !== day.num)
+                          : [...prev, day.num].sort((a, b) => a - b)
+                      )
+                    }
+                    className={`min-h-[40px] px-3 rounded-xl text-xs font-bold transition cursor-pointer border ${
+                      selected
+                        ? 'bg-[#FF7A1A] text-white border-[#FF7A1A]'
+                        : 'bg-[#F6F6F8] text-[#0F0F12] border-[#D6D6DC]'
+                    }`}
+                  >
+                    {day.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Horários */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#26262E] mb-1">
+                Abertura (HH:mm)
+              </label>
+              <input
+                type="time"
+                value={startHour}
+                onChange={(e) => setStartHour(e.target.value)}
+                className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#26262E] mb-1">
+                Fechamento (HH:mm)
+              </label>
+              <input
+                type="time"
+                value={endHour}
+                onChange={(e) => setEndHour(e.target.value)}
+                className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums"
+              />
+            </div>
+          </div>
+
+          {/* Intervalo */}
+          <div>
+            <label className="block text-xs font-bold text-[#0F0F12] mb-1.5">
+              Intervalo dos horários exibidos
+            </label>
+            <div className="grid grid-cols-4 gap-2">
+              {[15, 30, 45, 60].map((step) => (
+                <button
+                  key={step}
+                  type="button"
+                  onClick={() => setSlotStepMinutes(step)}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold border transition cursor-pointer tabular-nums ${
+                    slotStepMinutes === step
+                      ? 'bg-[#FFF0E2] border-[#FF7A1A] text-[#D95500]'
+                      : 'bg-[#F6F6F8] border-[#D6D6DC] text-[#0F0F12]'
+                  }`}
+                >
+                  {step} min
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Antecedência mínima */}
+          <div>
+            <label className="block text-xs font-bold text-[#0F0F12] mb-1.5">
+              Antecedência mínima para pedir horário
+            </label>
+            <div className="grid grid-cols-5 gap-1.5">
+              {[1, 2, 4, 12, 24].map((hrs) => (
+                <button
+                  key={hrs}
+                  type="button"
+                  onClick={() => setMinAdvanceHours(hrs)}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold border transition cursor-pointer tabular-nums ${
+                    minAdvanceHours === hrs
+                      ? 'bg-[#FFF0E2] border-[#FF7A1A] text-[#D95500]'
+                      : 'bg-[#F6F6F8] border-[#D6D6DC] text-[#0F0F12]'
+                  }`}
+                >
+                  {hrs}h
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Janela máxima */}
+          <div>
+            <label className="block text-xs font-bold text-[#0F0F12] mb-1.5">
+              Janela máxima da agenda online
+            </label>
+            <div className="grid grid-cols-4 gap-2">
+              {[7, 15, 30, 60].map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => setMaxDaysAhead(days)}
+                  className={`min-h-[40px] rounded-xl text-xs font-bold border transition cursor-pointer tabular-nums ${
+                    maxDaysAhead === days
+                      ? 'bg-[#FFF0E2] border-[#FF7A1A] text-[#D95500]'
+                      : 'bg-[#F6F6F8] border-[#D6D6DC] text-[#0F0F12]'
+                  }`}
+                >
+                  {days}d
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowAdvancedHost((v) => !v)}
+              className="text-xs font-bold text-[#D95500] hover:underline cursor-pointer"
+            >
+              {showAdvancedHost ? 'Ocultar URL personalizada' : 'Usar URL personalizada (opcional)'}
+            </button>
+            {showAdvancedHost && (
+              <input
+                type="url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder={DEFAULT_BOOKING_HOSTING_BASE_URL}
+                className="mt-2 w-full bg-white border border-[#D6D6DC] rounded-xl px-3.5 py-2.5 text-xs text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A]"
+              />
+            )}
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="w-full min-h-[48px] py-3 rounded-2xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer disabled:opacity-50"
+          >
+            {isSaving
+              ? 'Sincronizando...'
+              : enabled
+              ? 'Salvar e publicar link'
+              : 'Salvar (manter link desativado)'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+};

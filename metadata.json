@@ -1,0 +1,6 @@
+{
+  "name": "MARQEI",
+  "description": "Análise técnica e arquitetura para versão Web multiplataforma do MARQEI",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

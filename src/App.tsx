@@ -1,0 +1,1385 @@
+import React, { useState, useEffect } from 'react';
+import { MobileHeader } from './components/MobileHeader';
+import { BottomNavBar } from './components/BottomNavBar';
+import { HomeDashboardView } from './components/HomeDashboardView';
+import { MobileAgendaView } from './components/MobileAgendaView';
+import { MobileFinancialView } from './components/MobileFinancialView';
+import { MobileClientsView } from './components/MobileClientsView';
+import { ServicesView } from './components/ServicesView';
+import { LoginView } from './components/LoginView';
+
+import { ActionsModal } from './components/ActionsModal';
+import { OwnerPanelModal } from './components/OwnerPanelModal';
+import { AppointmentModal } from './components/AppointmentModal';
+import { AppointmentDetailModal } from './components/AppointmentDetailModal';
+import { ClientModal } from './components/ClientModal';
+import { ClientDetailSheet } from './components/ClientDetailSheet';
+import { FirebaseSyncModal } from './components/FirebaseSyncModal';
+import { NewTransactionModal } from './components/NewTransactionModal';
+import { InventoryModal } from './components/InventoryModal';
+import { BlockTimeModal } from './components/BlockTimeModal';
+import { ServiceStatsModal } from './components/ServiceStatsModal';
+import { NotificationSettingsModal } from './components/NotificationSettingsModal';
+import { EditBusinessModal } from './components/EditBusinessModal';
+import { EquipeModal } from './components/EquipeModal';
+import { BookingLinkModal } from './components/BookingLinkModal';
+import { OnlineBookingRequestsModal } from './components/OnlineBookingRequestsModal';
+import { PixSubscriptionModal } from './components/PixSubscriptionModal';
+import { BusinessUpgradeModal } from './components/BusinessUpgradeModal';
+
+import {
+  INITIAL_USER_PROFILE,
+  INITIAL_SETTINGS,
+  INITIAL_APP_CONFIG,
+  INITIAL_SUBSCRIPTION,
+  DEMO_SERVICES,
+  DEMO_CLIENTS,
+  DEMO_TRANSACTIONS,
+  DEMO_PRODUCTS,
+  DEMO_BLOCKED_TIMES,
+  DEMO_PROFESSIONALS,
+  DEMO_BOOKING_REQUESTS
+} from './data/initialData';
+
+import {
+  Appointment,
+  BlockedTime,
+  BusinessSettings,
+  Client,
+  ClientType,
+  OnlineBookingRequest,
+  PaymentMethod,
+  Product,
+  Professional,
+  ServiceItem,
+  SubscriptionData,
+  Transaction,
+  UserRole,
+  AppointmentStatus,
+  AppConfigPayment
+} from './types/marqei';
+
+import { MarqeiService } from './services/marqeiService';
+import { AuthService } from './services/authService';
+import { initializeMarqeiFirebase } from './firebase/config';
+import {
+  addDaysToIsoDate,
+  checkAppointmentConflict,
+  encodeAppointmentServices,
+  formatWorkingDays,
+  getRemainingTrialDays,
+  getTodayIsoDate,
+  hasBusinessAccess,
+  isValidSlug,
+  normalizePhoneForWhatsApp,
+  resolveClientName
+} from './utils/marqeiUtils';
+
+export default function App() {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [currentUid, setCurrentUid] = useState<string | null>(null);
+
+  const [profile, setProfile] = useState(INITIAL_USER_PROFILE);
+  const [currentRole, setCurrentRole] = useState<UserRole>('dono');
+  const [settings, setSettings] = useState<BusinessSettings>(INITIAL_SETTINGS);
+  const [appConfig, setAppConfig] = useState<AppConfigPayment>(INITIAL_APP_CONFIG);
+  const [subscription, setSubscription] = useState<SubscriptionData>(INITIAL_SUBSCRIPTION);
+
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [blockedTimes, setBlockedTimes] = useState<BlockedTime[]>([]);
+  const [professionals, setProfessionals] = useState<Professional[]>([]);
+  const [onlineBookingRequests, setOnlineBookingRequests] = useState<OnlineBookingRequest[]>([]);
+  const [allSubscriptions, setAllSubscriptions] = useState<SubscriptionData[]>([]);
+
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayIsoDate());
+  const [selectedAgendaProfId, setSelectedAgendaProfId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<string>('inicio');
+
+  // Modais e Sheets
+  const [isActionsModalOpen, setIsActionsModalOpen] = useState(false);
+  const [isOwnerPanelOpen, setIsOwnerPanelOpen] = useState(false);
+  const [isAppointmentModalOpen, setIsAppointmentModalOpen] = useState(false);
+  const [editingAppointment, setEditingAppointment] = useState<Appointment | null>(null);
+  const [initialAppointmentTime, setInitialAppointmentTime] = useState<string | undefined>(undefined);
+  const [preselectedClientId, setPreselectedClientId] = useState<string | undefined>(undefined);
+
+  const [selectedAppointment, setSelectedAppointment] = useState<Appointment | null>(null);
+  const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+
+  const [isClientModalOpen, setIsClientModalOpen] = useState(false);
+  const [editingClient, setEditingClient] = useState<Client | null>(null);
+  const [prefillContact, setPrefillContact] = useState<{ name: string; phone: string } | null>(null);
+
+  const [selectedClientDetail, setSelectedClientDetail] = useState<Client | null>(null);
+  const [isClientDetailOpen, setIsClientDetailOpen] = useState(false);
+
+  const [isNewTxModalOpen, setIsNewTxModalOpen] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+
+  const [isInventoryOpen, setIsInventoryOpen] = useState(false);
+  const [isBlockModalOpen, setIsBlockModalOpen] = useState(false);
+  const [isServiceStatsOpen, setIsServiceStatsOpen] = useState(false);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [isEditBusinessOpen, setIsEditBusinessOpen] = useState(false);
+  const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [isEquipeOpen, setIsEquipeOpen] = useState(false);
+  const [isBookingLinkOpen, setIsBookingLinkOpen] = useState(false);
+  const [isOnlineRequestsOpen, setIsOnlineRequestsOpen] = useState(false);
+  const [isPixModalOpen, setIsPixModalOpen] = useState(false);
+  const [pixInitialTier, setPixInitialTier] = useState<'individual' | 'business'>('individual');
+  const [businessUpgradeFeature, setBusinessUpgradeFeature] = useState<string | null>(null);
+
+  const [isFirebaseLive, setIsFirebaseLive] = useState(false);
+
+  const isAdmin = profile.email.toLowerCase() === 'becca2julia@gmail.com';
+  const isDemo = currentUid === 'demo-owner-uid';
+  const businessAccess = hasBusinessAccess(subscription, isAdmin, isDemo);
+
+  useEffect(() => {
+    const { isConfigured } = initializeMarqeiFirebase();
+    setIsFirebaseLive(isConfigured);
+
+    if (isConfigured) {
+      const unsubscribeAuth = AuthService.subscribeToAuthState((user) => {
+        if (user) {
+          handleLoginSuccess(user.email || 'usuario@marqei.com', user.uid);
+        }
+      });
+      return () => unsubscribeAuth();
+    }
+  }, []);
+
+  // Sincronização em tempo real com Cloud Firestore (mesmas coleções e schemas do Android)
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || currentUid === 'demo-owner-uid') {
+      return;
+    }
+
+    // Zera estado local antes de receber snapshots reais (nunca mistura dados demo com reais)
+    setAppointments([]);
+    setClients([]);
+    setServices([]);
+    setTransactions([]);
+    setProducts([]);
+    setBlockedTimes([]);
+    setProfessionals([]);
+    setOnlineBookingRequests([]);
+    setAllSubscriptions([]);
+    setSelectedAgendaProfId(null);
+
+    const unsubApp = MarqeiService.subscribeToAppointments(currentUid, setAppointments);
+    const unsubCli = MarqeiService.subscribeToClients(currentUid, setClients);
+    const unsubSrv = MarqeiService.subscribeToServices(currentUid, setServices);
+    const unsubTx = MarqeiService.subscribeToTransactions(currentUid, setTransactions);
+    const unsubProd = MarqeiService.subscribeToProducts(currentUid, setProducts);
+    const unsubBlk = MarqeiService.subscribeToBlockedTimes(currentUid, setBlockedTimes);
+    const unsubProf = MarqeiService.subscribeToProfessionals(currentUid, setProfessionals);
+    const unsubSet = MarqeiService.subscribeToSettings(currentUid, (data) => {
+      setSettings(data);
+      if (data.businessName) {
+        setProfile((p) => ({ ...p, displayName: data.businessName }));
+      }
+    });
+    const unsubSub = MarqeiService.subscribeToSubscription(currentUid, setSubscription);
+    const unsubCfg = MarqeiService.subscribeToAppConfig(setAppConfig);
+
+    return () => {
+      unsubApp();
+      unsubCli();
+      unsubSrv();
+      unsubTx();
+      unsubProd();
+      unsubBlk();
+      unsubProf();
+      unsubSet();
+      unsubSub();
+      unsubCfg();
+    };
+  }, [isFirebaseLive, currentUid]);
+
+  // Listener de Solicitações Online (Plano Business + Slug válido)
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || isDemo || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+      if (!isDemo) setOnlineBookingRequests([]);
+      return;
+    }
+    const unsubReq = MarqeiService.subscribeToOnlineBookingRequests(
+      currentUid,
+      settings.bookingSlug,
+      setOnlineBookingRequests
+    );
+    return () => unsubReq();
+  }, [isFirebaseLive, currentUid, isDemo, businessAccess, settings.bookingSlug]);
+
+  // Listener Admin de todas as assinaturas (becca2julia@gmail.com)
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || isDemo || !isAdmin) {
+      setAllSubscriptions([]);
+      return;
+    }
+    const unsubAll = MarqeiService.subscribeToAllSubscriptions(setAllSubscriptions);
+    return () => unsubAll();
+  }, [isFirebaseLive, currentUid, isDemo, isAdmin]);
+
+  // Sincronização automática do espelho público /public_booking/{slug}
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || isDemo || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      MarqeiService.syncPublicBookingMirror(
+        currentUid,
+        settings,
+        services,
+        appointments,
+        blockedTimes,
+        professionals
+      );
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [isFirebaseLive, currentUid, isDemo, businessAccess, settings, services, appointments, blockedTimes, professionals]);
+
+  const handleLoginSuccess = (userEmail: string, userUid: string) => {
+    setCurrentUid(userUid);
+    setProfile((prev) => ({
+      ...prev,
+      id: userUid,
+      email: userEmail,
+      displayName: userEmail.split('@')[0] || 'Meu Negócio'
+    }));
+    setIsAuthenticated(true);
+  };
+
+  const handleEnterDemoMode = () => {
+    setCurrentUid('demo-owner-uid');
+    setServices(DEMO_SERVICES);
+    setClients(DEMO_CLIENTS);
+    setTransactions(DEMO_TRANSACTIONS);
+    setProducts(DEMO_PRODUCTS);
+    setBlockedTimes(DEMO_BLOCKED_TIMES);
+    setProfessionals(DEMO_PROFESSIONALS);
+    setOnlineBookingRequests(DEMO_BOOKING_REQUESTS);
+    setAppointments([]);
+    setIsAuthenticated(true);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await AuthService.logout();
+    } catch (e) {
+      console.warn('Erro ao deslogar:', e);
+    }
+    setCurrentUid(null);
+    setAppointments([]);
+    setClients([]);
+    setServices([]);
+    setTransactions([]);
+    setProducts([]);
+    setBlockedTimes([]);
+    setProfessionals([]);
+    setOnlineBookingRequests([]);
+    setAllSubscriptions([]);
+    setSelectedAgendaProfId(null);
+    setIsAuthenticated(false);
+    setActiveTab('inicio');
+  };
+
+  const handleSaveApiKey = (key: string) => {
+    localStorage.setItem('marqei_firebase_api_key', key);
+    const { isConfigured } = initializeMarqeiFirebase();
+    setIsFirebaseLive(isConfigured);
+  };
+
+  const handleToggleRole = () => {
+    setCurrentRole((prev) => (prev === 'dono' ? 'profissional' : 'dono'));
+  };
+
+  // ==================== APPOINTMENTS HANDLERS ====================
+  const handleSaveAppointment = async (data: {
+    id?: string;
+    clientId: string;
+    clientName?: string;
+    clientPhone?: string;
+    service: string;
+    servicesJson?: string;
+    date: string;
+    time: string;
+    duration: number;
+    value: number;
+    status: AppointmentStatus;
+    notes?: string;
+    repeat?: boolean;
+    repeatFreqDays?: number;
+    repeatCount?: number;
+    professionalId?: string | null;
+    professionalNameSnapshot?: string;
+    commissionPercent?: number | null;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const client = clients.find((c) => c.id === data.clientId);
+    const resolvedName = resolveClientName(client, data.clientName, undefined);
+    const resolvedPhone = data.clientPhone || client?.phone || '';
+
+    if (data.id) {
+      const existing = appointments.find((a) => a.id === data.id);
+      const updated = await MarqeiService.saveAppointment(targetUid, {
+        ...existing,
+        id: data.id,
+        clientId: data.clientId,
+        clientNameSnapshot: resolvedName,
+        clientName: resolvedName,
+        clientPhone: resolvedPhone,
+        service: data.service,
+        servicesJson: data.servicesJson || '',
+        date: data.date,
+        time: data.time,
+        duration: data.duration,
+        value: data.value,
+        status: data.status,
+        paymentStatus: existing?.paymentStatus || 'pendente',
+        paidValue: existing?.paidValue || 0,
+        paidAt: existing?.paidAt || 0,
+        notes: data.notes || '',
+        professionalId: data.professionalId ?? null,
+        professionalNameSnapshot: data.professionalNameSnapshot || '',
+        commissionPercent: data.commissionPercent ?? null,
+        createdAt: existing?.createdAt || Date.now()
+      });
+      setAppointments((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      return;
+    }
+
+    const totalSessions = data.repeat ? Math.max(2, Math.min(24, data.repeatCount || 4)) : 1;
+    const freqDays = Math.max(1, data.repeatFreqDays || 7);
+    let parentId = '';
+
+    for (let i = 0; i < totalSessions; i++) {
+      const sessionDate = i === 0 ? data.date : addDaysToIsoDate(data.date, i * freqDays);
+      const saved = await MarqeiService.saveAppointment(targetUid, {
+        clientId: data.clientId,
+        clientNameSnapshot: resolvedName,
+        clientName: resolvedName,
+        clientPhone: resolvedPhone,
+        service: data.service,
+        servicesJson: data.servicesJson || '',
+        date: sessionDate,
+        time: data.time,
+        duration: data.duration,
+        value: data.value,
+        status: 'agendado',
+        paymentStatus: 'pendente',
+        paidValue: 0,
+        paidAt: 0,
+        transId: '',
+        recurringFrom: i === 0 ? '' : parentId,
+        notes: data.notes || '',
+        professionalId: data.professionalId ?? null,
+        professionalNameSnapshot: data.professionalNameSnapshot || '',
+        commissionPercent: data.commissionPercent ?? null
+      });
+      if (i === 0) parentId = saved.id;
+      setAppointments((prev) => (prev.some((a) => a.id === saved.id) ? prev : [saved, ...prev]));
+    }
+  };
+
+  const handleFinalizeOnly = async (appointmentId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const updates: Partial<Appointment> = { status: 'concluido' };
+    setAppointments((prev) =>
+      prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
+    );
+    setSelectedAppointment((prev) =>
+      prev && prev.id === appointmentId ? { ...prev, ...updates, updatedAt: Date.now() } : prev
+    );
+    await MarqeiService.updateAppointment(targetUid, appointmentId, updates);
+  };
+
+  const handleReopenAppointment = async (appointmentId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const updates: Partial<Appointment> = { status: 'agendado' };
+    setAppointments((prev) =>
+      prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
+    );
+    setSelectedAppointment((prev) =>
+      prev && prev.id === appointmentId ? { ...prev, ...updates, updatedAt: Date.now() } : prev
+    );
+    await MarqeiService.updateAppointment(targetUid, appointmentId, updates);
+  };
+
+  const handleCancelAppointment = async (appointmentId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const updates: Partial<Appointment> = { status: 'cancelado' };
+    setAppointments((prev) =>
+      prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
+    );
+    await MarqeiService.updateAppointment(targetUid, appointmentId, updates);
+  };
+
+  // Fechar conta idêntico ao MainViewModel.closeAccount do Android:
+  // Agrupa todos os agendamentos do cliente no mesmo dia, cria 1 Transaction real e marca como concluído/pago
+  const handleCloseAccount = async (appointmentId: string, paymentMethod: PaymentMethod) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const target = appointments.find((a) => a.id === appointmentId);
+    if (!target) return;
+
+    const sameDayAppts = appointments.filter(
+      (a) => a.clientId === target.clientId && a.date === target.date && a.status !== 'cancelado'
+    );
+    const total = sameDayAppts.reduce((s, a) => s + (a.value || 0), 0);
+    const alreadyPaid = sameDayAppts.reduce((s, a) => s + (a.paidValue || 0), 0);
+    const due = Math.max(0, total - alreadyPaid);
+    if (due <= 0.009) return;
+
+    const client = clients.find((c) => c.id === target.clientId);
+    const clientSnapshot = resolveClientName(client, target.clientNameSnapshot, target.clientName);
+    const todayIso = getTodayIsoDate();
+    const paidNow = Date.now();
+
+    const savedTx = await MarqeiService.saveTransaction(targetUid, {
+      type: 'entrada',
+      desc: `Conta fechada — ${target.service}`,
+      value: due,
+      date: todayIso,
+      clientId: target.clientId || null,
+      paymentMethod,
+      appointmentId: target.id,
+      auto: true,
+      createdAt: paidNow,
+      clientNameSnapshot: clientSnapshot
+    });
+
+    setTransactions((prev) => (prev.some((t) => t.id === savedTx.id) ? prev : [savedTx, ...prev]));
+
+    const sameDayIds = new Set(sameDayAppts.map((item) => item.id));
+    setAppointments((prev) =>
+      prev.map((item) =>
+        sameDayIds.has(item.id)
+          ? {
+              ...item,
+              paidValue: item.value,
+              paymentStatus: 'pago',
+              status: 'concluido',
+              paymentMethod,
+              transId: savedTx.id,
+              paidAt: paidNow,
+              clientNameSnapshot: clientSnapshot,
+              updatedAt: paidNow
+            }
+          : item
+      )
+    );
+
+    for (const item of sameDayAppts) {
+      await MarqeiService.updateAppointment(targetUid, item.id, {
+        paidValue: item.value,
+        paymentStatus: 'pago',
+        status: 'concluido',
+        paymentMethod,
+        transId: savedTx.id,
+        paidAt: paidNow,
+        clientNameSnapshot: clientSnapshot
+      });
+    }
+  };
+
+  // Pagamento parcial idêntico ao MainViewModel.registerPartialPayment do Android
+  const handleRegisterPartialPayment = async (
+    appointmentId: string,
+    amount: number,
+    paymentMethod: PaymentMethod
+  ) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const target = appointments.find((a) => a.id === appointmentId);
+    if (!target) return;
+
+    const due = Math.max(0, (target.value || 0) - (target.paidValue || 0));
+    const applied = Math.min(amount, due);
+    if (applied <= 0) return;
+
+    const client = clients.find((c) => c.id === target.clientId);
+    const clientSnapshot = resolveClientName(client, target.clientNameSnapshot, target.clientName);
+    const todayIso = getTodayIsoDate();
+    const now = Date.now();
+
+    const savedTx = await MarqeiService.saveTransaction(targetUid, {
+      type: 'entrada',
+      desc: `Pagamento parcial — ${target.service}`,
+      value: applied,
+      date: todayIso,
+      clientId: target.clientId || null,
+      paymentMethod,
+      appointmentId: target.id,
+      auto: true,
+      createdAt: now,
+      clientNameSnapshot: clientSnapshot
+    });
+
+    setTransactions((prev) => (prev.some((t) => t.id === savedTx.id) ? prev : [savedTx, ...prev]));
+
+    const newPaidValue = Math.min(target.value, (target.paidValue || 0) + applied);
+    const newPaymentStatus = newPaidValue >= target.value - 0.01 ? 'pago' : 'parcial';
+    const newStatus = newPaymentStatus === 'pago' ? 'concluido' : target.status;
+
+    const updates: Partial<Appointment> = {
+      paidValue: newPaidValue,
+      paymentStatus: newPaymentStatus,
+      status: newStatus,
+      paymentMethod,
+      paidAt: newPaymentStatus === 'pago' ? now : target.paidAt,
+      clientNameSnapshot: clientSnapshot
+    };
+
+    setAppointments((prev) =>
+      prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: now } : a))
+    );
+    setSelectedAppointment((prev) =>
+      prev && prev.id === appointmentId ? { ...prev, ...updates, updatedAt: now } : prev
+    );
+
+    await MarqeiService.updateAppointment(targetUid, appointmentId, updates);
+  };
+
+  // ==================== TRANSACTIONS HANDLERS ====================
+  const handleSaveTransaction = async (txData: Omit<Transaction, 'id'> & { id?: string }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const saved = await MarqeiService.saveTransaction(targetUid, txData);
+    setTransactions((prev) => {
+      if (txData.id) {
+        return prev.map((t) => (t.id === saved.id ? saved : t));
+      }
+      return prev.some((t) => t.id === saved.id) ? prev : [saved, ...prev];
+    });
+  };
+
+  const handleDeleteTransaction = async (txId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setTransactions((prev) => prev.filter((t) => t.id !== txId));
+    await MarqeiService.deleteTransaction(targetUid, txId);
+  };
+
+  // ==================== CLIENTS HANDLERS ====================
+  const handleSaveClient = async (clientData: {
+    id?: string;
+    name: string;
+    phone: string;
+    birthday?: string;
+    type: ClientType;
+    notes?: string;
+    customSince?: string;
+    customLastVisit?: string;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const saved = await MarqeiService.saveClient(targetUid, clientData);
+    setClients((prev) => {
+      if (clientData.id) {
+        return prev.map((c) => (c.id === saved.id ? saved : c));
+      }
+      return prev.some((c) => c.id === saved.id) ? prev : [saved, ...prev];
+    });
+    if (selectedClientDetail?.id === saved.id) {
+      setSelectedClientDetail(saved);
+    }
+  };
+
+  const handleArchiveClient = async (clientId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setClients((prev) =>
+      prev.map((c) => (c.id === clientId ? { ...c, archived: true, archivedAt: Date.now() } : c))
+    );
+    await MarqeiService.archiveClient(targetUid, clientId, true);
+  };
+
+  const handleRestoreClient = async (clientId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setClients((prev) =>
+      prev.map((c) => (c.id === clientId ? { ...c, archived: false, archivedAt: null } : c))
+    );
+    await MarqeiService.archiveClient(targetUid, clientId, false);
+  };
+
+  const handleDeleteClient = async (clientId: string, clientName: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setClients((prev) => prev.filter((c) => c.id !== clientId));
+    await MarqeiService.deleteClient(targetUid, clientId, clientName);
+  };
+
+  // ==================== SERVICES HANDLERS ====================
+  const handleSaveService = async (srvData: {
+    id?: string;
+    name: string;
+    price: number;
+    durationMinutes: number;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const saved = await MarqeiService.saveService(targetUid, srvData);
+    setServices((prev) => {
+      if (srvData.id) {
+        return prev.map((s) => (s.id === saved.id ? saved : s));
+      }
+      return prev.some((s) => s.id === saved.id) ? prev : [...prev, saved];
+    });
+  };
+
+  const handleDeleteService = async (serviceId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setServices((prev) => prev.filter((s) => s.id !== serviceId));
+    await MarqeiService.deleteService(targetUid, serviceId);
+  };
+
+  // ==================== INVENTORY (PRODUCTS) HANDLERS ====================
+  const handleSaveProduct = async (prodData: Omit<Product, 'id'> & { id?: string }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const saved = await MarqeiService.saveProduct(targetUid, prodData);
+    setProducts((prev) => {
+      if (prodData.id) {
+        return prev.map((p) => (p.id === saved.id ? saved : p));
+      }
+      return prev.some((p) => p.id === saved.id) ? prev : [...prev, saved];
+    });
+  };
+
+  const handleDeleteProduct = async (productId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setProducts((prev) => prev.filter((p) => p.id !== productId));
+    await MarqeiService.deleteProduct(targetUid, productId);
+  };
+
+  const handleRegisterProductUse = async (productId: string, quantity: number) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const prod = products.find((p) => p.id === productId);
+    if (!prod || quantity <= 0 || quantity > prod.qty) return;
+    const updated = { ...prod, qty: prod.qty - quantity };
+    setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
+    await MarqeiService.saveProduct(targetUid, updated);
+  };
+
+  // ==================== BLOCKED TIMES HANDLERS ====================
+  const handleSaveBlockedTime = async (data: {
+    date: string;
+    startTime: string;
+    endTime: string;
+    reason: string;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const saved = await MarqeiService.saveBlockedTime(targetUid, data);
+    setBlockedTimes((prev) => (prev.some((b) => b.id === saved.id) ? prev : [...prev, saved]));
+    setSelectedDate(data.date);
+  };
+
+  const handleDeleteBlockedTime = async (blockedId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setBlockedTimes((prev) => prev.filter((b) => b.id !== blockedId));
+    await MarqeiService.deleteBlockedTime(targetUid, blockedId);
+  };
+
+  // ==================== SETTINGS HANDLERS ====================
+  const handleUpdateSettings = async (updates: Partial<BusinessSettings>) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const next: BusinessSettings = {
+      ...settings,
+      ...updates,
+      updatedAt: Date.now()
+    };
+    setSettings(next);
+    if (updates.businessName) {
+      setProfile((prev) => ({ ...prev, displayName: updates.businessName! }));
+    }
+    await MarqeiService.updateSettings(targetUid, next);
+  };
+
+  const handleReportPixPayment = async () => {
+    if (!currentUid) return;
+    setSubscription((prev) => ({
+      ...prev,
+      paymentReported: true,
+      paymentReportedAt: Date.now(),
+      updatedAt: Date.now()
+    }));
+    await MarqeiService.reportPixPayment(currentUid);
+  };
+
+  // ==================== BUSINESS PLAN HANDLERS ====================
+  const handleSaveProfessional = async (profData: {
+    id?: string;
+    name: string;
+    specialty: string;
+    phone: string;
+    colorHex: string;
+    commissionPercent: number;
+    active: boolean;
+    availableOnline: boolean;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const existing = profData.id ? professionals.find((p) => p.id === profData.id) : undefined;
+    const saved = await MarqeiService.saveProfessional(targetUid, {
+      ...profData,
+      createdAt: existing?.createdAt
+    });
+    setProfessionals((prev) => {
+      const next = profData.id
+        ? prev.map((p) => (p.id === saved.id ? saved : p))
+        : prev.some((p) => p.id === saved.id)
+        ? prev
+        : [...prev, saved];
+      return [...next].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+    });
+  };
+
+  const handleDeleteProfessional = async (professionalId: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    setProfessionals((prev) => prev.filter((p) => p.id !== professionalId));
+    if (selectedAgendaProfId === professionalId) {
+      setSelectedAgendaProfId(null);
+    }
+    await MarqeiService.deleteProfessional(targetUid, professionalId);
+  };
+
+  const handleSaveOnlineBookingConfig = async (config: {
+    enabled: boolean;
+    slug: string;
+    workingDays: number[];
+    startHour: string;
+    endHour: string;
+    slotStepMinutes: number;
+    minAdvanceHours: number;
+    maxDaysAhead: number;
+    baseUrl: string;
+  }) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const oldSlug = settings.bookingSlug || '';
+    const nextSettings: BusinessSettings = {
+      ...settings,
+      onlineBookingEnabled: config.enabled,
+      bookingSlug: config.slug,
+      bookingWorkingDays: formatWorkingDays(config.workingDays),
+      bookingStartHour: config.startHour,
+      bookingEndHour: config.endHour,
+      bookingSlotStepMinutes: config.slotStepMinutes,
+      bookingMinAdvanceHours: config.minAdvanceHours,
+      bookingMaxDaysAhead: config.maxDaysAhead,
+      bookingBaseUrl: config.baseUrl.trim(),
+      updatedAt: Date.now()
+    };
+    setSettings(nextSettings);
+    await MarqeiService.updateSettings(targetUid, nextSettings);
+    if (oldSlug && oldSlug !== config.slug) {
+      await MarqeiService.rotatePublicBookingSlug(
+        targetUid,
+        oldSlug,
+        nextSettings,
+        services,
+        appointments,
+        blockedTimes,
+        professionals
+      );
+    } else {
+      await MarqeiService.syncPublicBookingMirror(
+        targetUid,
+        nextSettings,
+        services,
+        appointments,
+        blockedTimes,
+        professionals
+      );
+    }
+  };
+
+  const handleRotateBookingSlug = async (newSlug: string) => {
+    const targetUid = currentUid || 'demo-owner-uid';
+    const oldSlug = settings.bookingSlug || '';
+    const nextSettings: BusinessSettings = {
+      ...settings,
+      bookingSlug: newSlug,
+      updatedAt: Date.now()
+    };
+    setSettings(nextSettings);
+    await MarqeiService.updateSettings(targetUid, nextSettings);
+    await MarqeiService.rotatePublicBookingSlug(
+      targetUid,
+      oldSlug,
+      nextSettings,
+      services,
+      appointments,
+      blockedTimes,
+      professionals
+    );
+  };
+
+  const handleApproveBookingRequest = async (
+    requestId: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    const req = onlineBookingRequests.find((r) => r.id === requestId);
+    if (!req) return { ok: false, message: 'Solicitação não encontrada.' };
+    if (req.status !== 'pendente') {
+      return { ok: false, message: 'Esta solicitação já foi processada.' };
+    }
+
+    const conflict = checkAppointmentConflict(
+      req.date,
+      req.time,
+      req.durationMinutes || 30,
+      appointments,
+      blockedTimes,
+      clients,
+      undefined,
+      req.professionalId
+    );
+    if (conflict) {
+      return { ok: false, message: `Conflito na agenda: ${conflict}` };
+    }
+
+    const targetUid = currentUid || 'demo-owner-uid';
+    const reqDigits = normalizePhoneForWhatsApp(req.clientPhone);
+    const reqNameLower = (req.clientName || '').trim().toLowerCase();
+
+    let matchedClient = clients.find((c) => {
+      if (c.archived) return false;
+      if (reqDigits && normalizePhoneForWhatsApp(c.phone) === reqDigits) return true;
+      return reqNameLower && c.name.trim().toLowerCase() === reqNameLower;
+    });
+
+    if (!matchedClient) {
+      matchedClient = await MarqeiService.saveClient(targetUid, {
+        name: req.clientName.trim() || 'Cliente Online',
+        phone: req.clientPhone.trim(),
+        type: 'novo',
+        notes: 'Cadastrado via agendamento online'
+      });
+      setClients((prev) =>
+        prev.some((c) => c.id === matchedClient!.id) ? prev : [matchedClient!, ...prev]
+      );
+    }
+
+    const matchedProf = req.professionalId
+      ? professionals.find((p) => p.id === req.professionalId)
+      : undefined;
+
+    const servicesJson = encodeAppointmentServices([
+      {
+        serviceId: req.serviceId || '',
+        name: req.serviceName || 'Serviço',
+        price: Number(req.servicePrice) || 0,
+        durationMinutes: Math.max(5, Number(req.durationMinutes) || 30)
+      }
+    ]);
+
+    const savedAppt = await MarqeiService.saveAppointment(targetUid, {
+      clientId: matchedClient.id,
+      clientNameSnapshot: matchedClient.name,
+      clientName: matchedClient.name,
+      clientPhone: matchedClient.phone || req.clientPhone,
+      service: req.serviceName || 'Serviço',
+      servicesJson,
+      date: req.date,
+      time: req.time,
+      duration: Math.max(5, Number(req.durationMinutes) || 30),
+      value: Number(req.servicePrice) || 0,
+      status: 'agendado',
+      paymentStatus: 'pendente',
+      paidValue: 0,
+      paidAt: 0,
+      notes: req.notes || 'Agendado pelo link público',
+      professionalId: matchedProf?.id || req.professionalId || null,
+      professionalNameSnapshot: matchedProf?.name || req.professionalName || '',
+      commissionPercent: matchedProf ? matchedProf.commissionPercent : null
+    });
+
+    setAppointments((prev) =>
+      prev.some((a) => a.id === savedAppt.id) ? prev : [savedAppt, ...prev]
+    );
+
+    setOnlineBookingRequests((prev) =>
+      prev.map((item) =>
+        item.id === req.id
+          ? {
+              ...item,
+              status: 'aprovado',
+              appointmentId: savedAppt.id,
+              clientId: matchedClient!.id,
+              updatedAt: Date.now()
+            }
+          : item
+      )
+    );
+
+    await MarqeiService.pushBookingRequestDecision(
+      targetUid,
+      settings.bookingSlug || req.slug,
+      req.id,
+      {
+        status: 'aprovado',
+        appointmentId: savedAppt.id,
+        clientId: matchedClient.id
+      }
+    );
+
+    return { ok: true, message: 'Agendamento aprovado e adicionado na agenda!' };
+  };
+
+  const handleRejectBookingRequest = async (requestId: string, reason?: string) => {
+    const req = onlineBookingRequests.find((r) => r.id === requestId);
+    if (!req) return;
+    const targetUid = currentUid || 'demo-owner-uid';
+
+    setOnlineBookingRequests((prev) =>
+      prev.map((item) =>
+        item.id === req.id
+          ? {
+              ...item,
+              status: 'recusado',
+              rejectionReason: reason || null,
+              updatedAt: Date.now()
+            }
+          : item
+      )
+    );
+
+    await MarqeiService.pushBookingRequestDecision(
+      targetUid,
+      settings.bookingSlug || req.slug,
+      req.id,
+      {
+        status: 'recusado',
+        rejectionReason: reason || null
+      }
+    );
+  };
+
+  const handleAdminUpdateSubscription = async (
+    targetUserId: string,
+    updates: {
+      status: SubscriptionData['status'];
+      validUntil: number;
+      planType: string;
+      notes: string;
+    }
+  ) => {
+    await MarqeiService.adminUpdateSubscription(targetUserId, updates);
+  };
+
+  const handleUpdateAppConfig = async (config: AppConfigPayment) => {
+    setAppConfig(config);
+    await MarqeiService.updateAppConfig(config);
+  };
+
+  if (!isAuthenticated) {
+    return (
+      <LoginView
+        onLoginSuccess={handleLoginSuccess}
+        onEnterDemoMode={handleEnterDemoMode}
+        isFirebaseConfigured={isFirebaseLive}
+        onSaveApiKey={handleSaveApiKey}
+      />
+    );
+  }
+
+  const canToggleRole = isAdmin || isDemo;
+  const pendingOnlineRequestsCount = businessAccess
+    ? onlineBookingRequests.filter((r) => r.status === 'pendente').length
+    : 0;
+  const trialDaysRemaining =
+    subscription.status === 'trial' ? getRemainingTrialDays(subscription) : null;
+
+  return (
+    <div className="min-h-screen bg-[#F6F6F8] text-[#0F0F12] flex flex-col selection:bg-[#FF7A1A] selection:text-white">
+      <MobileHeader
+        profile={profile}
+        subtitle={settings.businessSubtitle}
+        currentRole={currentRole}
+        canToggleRole={canToggleRole}
+        isAdmin={isAdmin}
+        trialDaysRemaining={trialDaysRemaining}
+        pendingOnlineRequestsCount={pendingOnlineRequestsCount}
+        onEditBusiness={() => setIsEditBusinessOpen(true)}
+        onOpenOwnerPanel={() => setIsOwnerPanelOpen(true)}
+        onOpenPix={() => {
+          setPixInitialTier('individual');
+          setIsPixModalOpen(true);
+        }}
+        onOpenOnlineRequests={() => setIsOnlineRequestsOpen(true)}
+        onOpenNotifications={() => setIsNotificationsOpen(true)}
+        onOpenSyncModal={() => setIsSyncModalOpen(true)}
+        onToggleRole={handleToggleRole}
+        onLogout={handleLogout}
+      />
+
+      <main className="flex-1 w-full max-w-4xl mx-auto px-4 py-4 sm:py-6">
+        {activeTab === 'inicio' && (
+          <HomeDashboardView
+            currentRole={currentRole}
+            appointments={appointments}
+            clients={clients}
+            transactions={transactions}
+            pendingOnlineRequestsCount={pendingOnlineRequestsCount}
+            onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
+            onNavigateToTab={setActiveTab}
+            onOpenActions={() => setIsActionsModalOpen(true)}
+            onOpenNewTransaction={() => {
+              setEditingTransaction(null);
+              setIsNewTxModalOpen(true);
+            }}
+            onOpenServiceStats={() => setIsServiceStatsOpen(true)}
+            onSelectAppointment={(app) => {
+              setSelectedAppointment(app);
+              setIsDetailModalOpen(true);
+            }}
+            onSelectClient={(client) => {
+              setSelectedClientDetail(client);
+              setIsClientDetailOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab === 'agenda' && (
+          <MobileAgendaView
+            appointments={appointments}
+            blockedTimes={blockedTimes}
+            clients={clients}
+            selectedDate={selectedDate}
+            onDateChange={setSelectedDate}
+            hasBusinessAccess={businessAccess}
+            professionals={professionals}
+            selectedProfessionalId={selectedAgendaProfId}
+            onSelectProfessional={setSelectedAgendaProfId}
+            pendingOnlineRequestsCount={pendingOnlineRequestsCount}
+            onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
+            onOpenNewAppointment={(initialHour) => {
+              setEditingAppointment(null);
+              setPreselectedClientId(undefined);
+              setInitialAppointmentTime(initialHour);
+              setIsAppointmentModalOpen(true);
+            }}
+            onOpenBlockModal={() => setIsBlockModalOpen(true)}
+            onSelectAppointment={(app) => {
+              setSelectedAppointment(app);
+              setIsDetailModalOpen(true);
+            }}
+            onDeleteBlockedTime={handleDeleteBlockedTime}
+          />
+        )}
+
+        {activeTab === 'financeiro' && (
+          <MobileFinancialView
+            currentRole={currentRole}
+            transactions={transactions}
+            clients={clients}
+            hasBusinessAccess={businessAccess}
+            appointments={appointments}
+            professionals={professionals}
+            onOpenNewTransaction={() => {
+              setEditingTransaction(null);
+              setIsNewTxModalOpen(true);
+            }}
+            onSelectTransaction={(tx) => {
+              setEditingTransaction(tx);
+              setIsNewTxModalOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab === 'clientes' && (
+          <MobileClientsView
+            clients={clients}
+            appointments={appointments}
+            onOpenNewClient={() => {
+              setEditingClient(null);
+              setPrefillContact(null);
+              setIsClientModalOpen(true);
+            }}
+            onSelectClient={(client) => {
+              setSelectedClientDetail(client);
+              setIsClientDetailOpen(true);
+            }}
+            onRestoreClient={handleRestoreClient}
+            onImportContact={(name, phone) => {
+              setEditingClient(null);
+              setPrefillContact({ name, phone });
+              setIsClientModalOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab === 'servicos' && (
+          <ServicesView
+            services={services}
+            onSaveService={handleSaveService}
+            onDeleteService={handleDeleteService}
+            onOpenStats={() => setIsServiceStatsOpen(true)}
+            onBack={() => setActiveTab('inicio')}
+          />
+        )}
+      </main>
+
+      <BottomNavBar
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        onOpenActions={() => setIsActionsModalOpen(true)}
+        currentRole={currentRole}
+      />
+
+      <ActionsModal
+        isOpen={isActionsModalOpen}
+        onClose={() => setIsActionsModalOpen(false)}
+        currentRole={currentRole}
+        hasBusinessAccess={businessAccess}
+        onlineBookingEnabled={settings.onlineBookingEnabled}
+        pendingOnlineRequestsCount={pendingOnlineRequestsCount}
+        isAdmin={isAdmin}
+        onOpenNewAppointment={() => {
+          setEditingAppointment(null);
+          setPreselectedClientId(undefined);
+          setInitialAppointmentTime(undefined);
+          setIsAppointmentModalOpen(true);
+        }}
+        onOpenNewClient={() => {
+          setEditingClient(null);
+          setPrefillContact(null);
+          setIsClientModalOpen(true);
+        }}
+        onOpenNewTransaction={() => {
+          setEditingTransaction(null);
+          setIsNewTxModalOpen(true);
+        }}
+        onOpenServices={() => setActiveTab('servicos')}
+        onOpenBlockTime={() => setIsBlockModalOpen(true)}
+        onOpenInventory={() => setIsInventoryOpen(true)}
+        onOpenClients={() => setActiveTab('clientes')}
+        onOpenNotifications={() => setIsNotificationsOpen(true)}
+        onOpenBookingLink={() => setIsBookingLinkOpen(true)}
+        onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
+        onOpenTeam={() => setIsEquipeOpen(true)}
+        onOpenPixSubscription={() => {
+          setPixInitialTier('individual');
+          setIsPixModalOpen(true);
+        }}
+        onRequireBusinessUpgrade={(featureName) => setBusinessUpgradeFeature(featureName)}
+        onOpenOwnerPanel={() => setIsOwnerPanelOpen(true)}
+      />
+
+      <OwnerPanelModal
+        isOpen={isOwnerPanelOpen}
+        onClose={() => setIsOwnerPanelOpen(false)}
+        currentRole={currentRole}
+        isAdmin={isAdmin}
+        settings={settings}
+        subscription={subscription}
+        appConfig={appConfig}
+        allSubscriptions={allSubscriptions}
+        onUpdateSettings={handleUpdateSettings}
+        onReportPayment={handleReportPixPayment}
+        onAdminUpdateSubscription={handleAdminUpdateSubscription}
+        onUpdateAppConfig={handleUpdateAppConfig}
+        onToggleRole={handleToggleRole}
+      />
+
+      <AppointmentModal
+        isOpen={isAppointmentModalOpen}
+        onClose={() => {
+          setIsAppointmentModalOpen(false);
+          setEditingAppointment(null);
+        }}
+        clients={clients}
+        services={services}
+        appointments={appointments}
+        blockedTimes={blockedTimes}
+        selectedDate={selectedDate}
+        initialTime={initialAppointmentTime}
+        preselectedClientId={preselectedClientId}
+        editingAppointment={editingAppointment}
+        hasBusinessAccess={businessAccess}
+        professionals={professionals}
+        onSave={handleSaveAppointment}
+        onOpenNewClient={() => {
+          setEditingClient(null);
+          setPrefillContact(null);
+          setIsClientModalOpen(true);
+        }}
+        onOpenManageServices={() => setActiveTab('servicos')}
+      />
+
+      <AppointmentDetailModal
+        isOpen={isDetailModalOpen}
+        onClose={() => setIsDetailModalOpen(false)}
+        appointment={selectedAppointment}
+        allAppointments={appointments}
+        client={clients.find(
+          (c) =>
+            c.id === selectedAppointment?.clientId ||
+            (selectedAppointment?.clientNameSnapshot &&
+              c.name.toLowerCase() === selectedAppointment.clientNameSnapshot.toLowerCase())
+        )}
+        staffName={settings.businessName || profile.displayName}
+        products={products}
+        professionals={professionals}
+        hasBusinessAccess={businessAccess}
+        onEditAppointment={(appt) => {
+          setEditingAppointment(appt);
+          setIsAppointmentModalOpen(true);
+        }}
+        onFinalizeOnly={handleFinalizeOnly}
+        onReopenAppointment={handleReopenAppointment}
+        onCancelAppointment={handleCancelAppointment}
+        onCloseAccount={handleCloseAccount}
+        onRegisterPartialPayment={handleRegisterPartialPayment}
+        onRegisterProductUse={handleRegisterProductUse}
+        onViewClient={(clientObj) => {
+          setSelectedClientDetail(clientObj);
+          setIsClientDetailOpen(true);
+        }}
+      />
+
+      <ClientModal
+        isOpen={isClientModalOpen}
+        onClose={() => {
+          setIsClientModalOpen(false);
+          setEditingClient(null);
+          setPrefillContact(null);
+        }}
+        editingClient={editingClient}
+        prefillContact={prefillContact}
+        onSave={handleSaveClient}
+      />
+
+      <ClientDetailSheet
+        isOpen={isClientDetailOpen}
+        onClose={() => setIsClientDetailOpen(false)}
+        client={selectedClientDetail}
+        appointments={appointments}
+        transactions={transactions}
+        onEditClient={(clientObj) => {
+          setIsClientDetailOpen(false);
+          setEditingClient(clientObj);
+          setIsClientModalOpen(true);
+        }}
+        onNewAppointmentForClient={(clientObj) => {
+          setIsClientDetailOpen(false);
+          setEditingAppointment(null);
+          setPreselectedClientId(clientObj.id);
+          setIsAppointmentModalOpen(true);
+        }}
+        onSelectAppointment={(appt) => {
+          setIsClientDetailOpen(false);
+          setSelectedAppointment(appt);
+          setIsDetailModalOpen(true);
+        }}
+        onArchiveClient={handleArchiveClient}
+        onRestoreClient={handleRestoreClient}
+        onDeleteClient={handleDeleteClient}
+      />
+
+      <NewTransactionModal
+        isOpen={isNewTxModalOpen}
+        onClose={() => {
+          setIsNewTxModalOpen(false);
+          setEditingTransaction(null);
+        }}
+        clients={clients}
+        editingTransaction={editingTransaction}
+        onSave={handleSaveTransaction}
+        onDelete={handleDeleteTransaction}
+      />
+
+      <InventoryModal
+        isOpen={isInventoryOpen}
+        onClose={() => setIsInventoryOpen(false)}
+        products={products}
+        onSaveProduct={handleSaveProduct}
+        onDeleteProduct={handleDeleteProduct}
+      />
+
+      <BlockTimeModal
+        isOpen={isBlockModalOpen}
+        onClose={() => setIsBlockModalOpen(false)}
+        initialDate={selectedDate}
+        blockedTimes={blockedTimes}
+        onSaveBlock={handleSaveBlockedTime}
+        onDeleteBlock={handleDeleteBlockedTime}
+      />
+
+      <ServiceStatsModal
+        isOpen={isServiceStatsOpen}
+        onClose={() => setIsServiceStatsOpen(false)}
+        appointments={appointments}
+      />
+
+      <NotificationSettingsModal
+        isOpen={isNotificationsOpen}
+        onClose={() => setIsNotificationsOpen(false)}
+        settings={settings}
+        onSaveSettings={handleUpdateSettings}
+      />
+
+      <EditBusinessModal
+        isOpen={isEditBusinessOpen}
+        onClose={() => setIsEditBusinessOpen(false)}
+        settings={settings}
+        onSave={handleUpdateSettings}
+      />
+
+      <FirebaseSyncModal
+        isOpen={isSyncModalOpen}
+        onClose={() => setIsSyncModalOpen(false)}
+        isFirebaseLive={isFirebaseLive}
+        onSaveApiKey={handleSaveApiKey}
+      />
+
+      <EquipeModal
+        isOpen={isEquipeOpen}
+        onClose={() => setIsEquipeOpen(false)}
+        professionals={professionals}
+        onSaveProfessional={handleSaveProfessional}
+        onDeleteProfessional={handleDeleteProfessional}
+      />
+
+      <BookingLinkModal
+        isOpen={isBookingLinkOpen}
+        onClose={() => setIsBookingLinkOpen(false)}
+        settings={settings}
+        userUid={currentUid || 'demo-owner-uid'}
+        pendingRequestsCount={pendingOnlineRequestsCount}
+        onOpenRequests={() => setIsOnlineRequestsOpen(true)}
+        onSaveConfig={handleSaveOnlineBookingConfig}
+        onRotateSlug={handleRotateBookingSlug}
+      />
+
+      <OnlineBookingRequestsModal
+        isOpen={isOnlineRequestsOpen}
+        onClose={() => setIsOnlineRequestsOpen(false)}
+        requests={onlineBookingRequests}
+        businessName={settings.businessName || profile.displayName}
+        onlineBookingEnabled={settings.onlineBookingEnabled}
+        appointments={appointments}
+        blockedTimes={blockedTimes}
+        clients={clients}
+        onOpenLinkSettings={() => setIsBookingLinkOpen(true)}
+        onApproveRequest={handleApproveBookingRequest}
+        onRejectRequest={handleRejectBookingRequest}
+      />
+
+      <PixSubscriptionModal
+        isOpen={isPixModalOpen}
+        onClose={() => setIsPixModalOpen(false)}
+        subscription={subscription}
+        appConfig={appConfig}
+        userEmail={profile.email}
+        initialTier={pixInitialTier}
+        onReportPayment={handleReportPixPayment}
+      />
+
+      <BusinessUpgradeModal
+        isOpen={Boolean(businessUpgradeFeature)}
+        featureName={businessUpgradeFeature || 'Recurso Business'}
+        onClose={() => setBusinessUpgradeFeature(null)}
+        onOpenBusinessPix={() => {
+          setBusinessUpgradeFeature(null);
+          setPixInitialTier('business');
+          setIsPixModalOpen(true);
+        }}
+      />
+    </div>
+  );
+}

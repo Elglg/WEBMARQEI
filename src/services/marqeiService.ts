@@ -1,0 +1,1293 @@
+import {
+  collection,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  getDocs,
+  where,
+  serverTimestamp,
+  Timestamp
+} from 'firebase/firestore';
+import { initializeMarqeiFirebase } from '../firebase/config';
+import {
+  Appointment,
+  BlockedTime,
+  BusinessSettings,
+  Client,
+  OnlineBookingRequest,
+  Product,
+  Professional,
+  ServiceItem,
+  SubscriptionData,
+  SyncTombstone,
+  Transaction,
+  AppConfigPayment
+} from '../types/marqei';
+import {
+  computeFutureBusySlots,
+  encodeAppointmentServices,
+  isValidHourMinute,
+  isValidSlug,
+  parseWorkingDays,
+  resolveAppointmentServices,
+  sanitizeSlug
+} from '../utils/marqeiUtils';
+
+export const KAROL_PROTECTED_UID = 'm2w9OYKAH9VrWJnHeDxtGQYSLal2';
+
+function extractServicesJsonFromDoc(raw: Record<string, any>): string {
+  if (typeof raw.servicesJson === 'string' && raw.servicesJson.trim().length > 0) {
+    return raw.servicesJson;
+  }
+  if (Array.isArray(raw.services)) {
+    const mapped = raw.services
+      .filter((item: any) => item && typeof item.name === 'string' && item.name.trim())
+      .map((item: any) => ({
+        serviceId: String(item.serviceId || item.id || ''),
+        name: String(item.name).trim(),
+        price: Number(item.price) || 0,
+        durationMinutes: Math.max(5, Number(item.durationMinutes ?? item.duration ?? 30) || 30)
+      }));
+    return encodeAppointmentServices(mapped);
+  }
+  return '';
+}
+
+function normalizeDateIso(rawDate: any, fallbackTimestamp?: number): string {
+  if (typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate.trim())) {
+    return rawDate.trim().slice(0, 10);
+  }
+  if (fallbackTimestamp && Number.isFinite(fallbackTimestamp) && fallbackTimestamp > 0) {
+    const d = new Date(fallbackTimestamp);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+export class MarqeiService {
+  private static getDb() {
+    const { db, isConfigured } = initializeMarqeiFirebase();
+    return { db, isConfigured };
+  }
+
+  public static generateUUID(): string {
+    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+      return crypto.randomUUID();
+    }
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  public static generateServiceId(name: string): string {
+    const slug = name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    return `srv_${slug || 'servico'}_${Date.now().toString(36).slice(-4)}`;
+  }
+
+  // ==================== APPOINTMENTS ====================
+  public static subscribeToAppointments(
+    userId: string,
+    onData: (appointments: Appointment[]) => void,
+    onError?: (error: unknown) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'appointments');
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: Appointment[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const createdAt = Number(raw.createdAt) || Date.now();
+            const updatedAt = Number(raw.updatedAt) || createdAt;
+            const servicesJson = extractServicesJsonFromDoc(raw);
+            const appt: Appointment = {
+              id: docSnap.id,
+              clientId: String(raw.clientId || ''),
+              clientNameSnapshot: String(raw.clientNameSnapshot || raw.clientName || ''),
+              clientName: String(raw.clientName || raw.clientNameSnapshot || ''),
+              clientPhone: String(raw.clientPhone || ''),
+              service: String(raw.service || raw.serviceName || ''),
+              servicesJson,
+              date: String(raw.date || ''),
+              time: String(raw.time || '09:00'),
+              duration: Number(raw.duration ?? raw.durationMinutes ?? 30) || 30,
+              value: Number(raw.value ?? raw.price ?? 0) || 0,
+              paidValue: Number(raw.paidValue ?? 0) || 0,
+              status: (raw.status as Appointment['status']) || 'agendado',
+              paymentStatus: (raw.paymentStatus as Appointment['paymentStatus']) || 'pendente',
+              notes: String(raw.notes || ''),
+              transId: raw.transId ? String(raw.transId) : '',
+              paidAt: Number(raw.paidAt || 0) || 0,
+              paymentMethod: raw.paymentMethod || undefined,
+              recurringFrom: raw.recurringFrom ? String(raw.recurringFrom) : '',
+              ownerUid: String(raw.ownerUid || userId),
+              createdAt,
+              updatedAt,
+              professionalId: raw.professionalId ? String(raw.professionalId) : null,
+              professionalNameSnapshot: String(raw.professionalNameSnapshot || ''),
+              commissionPercent:
+                raw.commissionPercent !== undefined && raw.commissionPercent !== null
+                  ? Number(raw.commissionPercent)
+                  : null
+            };
+            list.push(appt);
+          });
+          list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar agendamentos:', err);
+          if (onError) onError(err);
+        }
+      );
+    } catch (e) {
+      if (onError) onError(e);
+      return () => {};
+    }
+  }
+
+  public static async saveAppointment(
+    userId: string,
+    appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+  ): Promise<Appointment> {
+    const now = Date.now();
+    const id = appointmentData.id || this.generateUUID();
+    const services = resolveAppointmentServices({
+      ...appointmentData,
+      id,
+      createdAt: appointmentData.createdAt || now,
+      updatedAt: now
+    });
+    const servicesJson = appointmentData.servicesJson || encodeAppointmentServices(services);
+    const snapshotName = (appointmentData.clientNameSnapshot || appointmentData.clientName || '').trim();
+
+    const record: Appointment = {
+      id,
+      clientId: appointmentData.clientId,
+      clientNameSnapshot: snapshotName,
+      clientName: snapshotName,
+      clientPhone: appointmentData.clientPhone || '',
+      service: appointmentData.service,
+      servicesJson,
+      date: appointmentData.date,
+      time: appointmentData.time,
+      duration: Math.max(5, Number(appointmentData.duration) || 30),
+      value: Number(appointmentData.value) || 0,
+      paidValue: Number(appointmentData.paidValue) || 0,
+      status: appointmentData.status || 'agendado',
+      paymentStatus: appointmentData.paymentStatus || 'pendente',
+      paidAt: Number(appointmentData.paidAt) || 0,
+      paymentMethod: appointmentData.paymentMethod,
+      transId: appointmentData.transId || '',
+      recurringFrom: appointmentData.recurringFrom || '',
+      notes: appointmentData.notes || '',
+      ownerUid: userId,
+      createdAt: appointmentData.createdAt || now,
+      updatedAt: now,
+      professionalId: appointmentData.professionalId || null,
+      professionalNameSnapshot: (appointmentData.professionalNameSnapshot || '').trim(),
+      commissionPercent:
+        appointmentData.commissionPercent !== undefined && appointmentData.commissionPercent !== null
+          ? Number(appointmentData.commissionPercent)
+          : null
+    };
+
+    if (userId === KAROL_PROTECTED_UID) {
+      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+      return record;
+    }
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      const firestorePayload: Record<string, any> = {
+        id: record.id,
+        clientId: record.clientId,
+        service: record.service,
+        date: record.date,
+        time: record.time,
+        duration: record.duration,
+        value: record.value,
+        paidValue: record.paidValue,
+        status: record.status,
+        paymentStatus: record.paymentStatus,
+        notes: record.notes || '',
+        transId: record.transId || null,
+        paidAt: record.paidAt || null,
+        recurringFrom: record.recurringFrom || null,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        ownerUid: userId,
+        servicesJson: record.servicesJson || '',
+        clientNameSnapshot: snapshotName,
+        professionalId: record.professionalId || null,
+        professionalNameSnapshot: record.professionalNameSnapshot || '',
+        commissionPercent: record.commissionPercent ?? null
+      };
+      if (record.paymentMethod) {
+        firestorePayload.paymentMethod = record.paymentMethod;
+      }
+      await setDoc(doc(db, 'users', userId, 'appointments', id), firestorePayload, { merge: true });
+      await this.clearTombstone(userId, id);
+    }
+
+    return record;
+  }
+
+  public static async createAppointment(
+    userId: string,
+    appointmentData: Omit<Appointment, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<Appointment> {
+    return this.saveAppointment(userId, appointmentData);
+  }
+
+  public static async updateAppointment(
+    userId: string,
+    appointmentId: string,
+    updates: Partial<Appointment>
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID) {
+      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+      return;
+    }
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      const payload: Record<string, any> = {
+        ...updates,
+        ownerUid: userId,
+        updatedAt: Date.now()
+      };
+      if (updates.clientName && !updates.clientNameSnapshot) {
+        payload.clientNameSnapshot = updates.clientName;
+      }
+      Object.keys(payload).forEach((k) => {
+        if (payload[k] === undefined) delete payload[k];
+      });
+      await setDoc(doc(db, 'users', userId, 'appointments', appointmentId), payload, { merge: true });
+    }
+  }
+
+  public static async deleteAppointment(userId: string, appointmentId: string): Promise<void> {
+    return this.deleteEntity(userId, appointmentId, 'appointment', 'appointments');
+  }
+
+  // ==================== CLIENTS ====================
+  public static subscribeToClients(
+    userId: string,
+    onData: (clients: Client[]) => void,
+    onError?: (error: unknown) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'clients');
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: Client[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const createdAt = Number(raw.createdAt) || Date.now();
+            list.push({
+              id: docSnap.id,
+              name: String(raw.name || ''),
+              phone: String(raw.phone || ''),
+              type: (raw.type as Client['type']) || 'novo',
+              notes: String(raw.notes || ''),
+              customSince: raw.customSince ? String(raw.customSince) : undefined,
+              customLastVisit: raw.customLastVisit ? String(raw.customLastVisit) : undefined,
+              birthday: raw.birthday ? String(raw.birthday) : undefined,
+              archived: Boolean(raw.archived),
+              archivedAt: raw.archivedAt ?? null,
+              ownerUid: String(raw.ownerUid || userId),
+              createdAt,
+              updatedAt: Number(raw.updatedAt) || createdAt
+            });
+          });
+          list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar clientes:', err);
+          if (onError) onError(err);
+        }
+      );
+    } catch (e) {
+      if (onError) onError(e);
+      return () => {};
+    }
+  }
+
+  public static async saveClient(
+    userId: string,
+    clientData: Omit<Client, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+  ): Promise<Client> {
+    const now = Date.now();
+    const id = clientData.id || this.generateUUID();
+    const client: Client = {
+      id,
+      name: clientData.name.trim(),
+      phone: (clientData.phone || '').trim(),
+      type: clientData.type || 'novo',
+      notes: (clientData.notes || '').trim(),
+      customSince: clientData.customSince || undefined,
+      customLastVisit: clientData.customLastVisit || undefined,
+      birthday: clientData.birthday || undefined,
+      archived: Boolean(clientData.archived),
+      archivedAt: clientData.archivedAt ?? null,
+      ownerUid: userId,
+      createdAt: clientData.createdAt || now,
+      updatedAt: now
+    };
+
+    if (userId === KAROL_PROTECTED_UID) {
+      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+      return client;
+    }
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      const payload: Record<string, any> = {
+        id: client.id,
+        name: client.name,
+        phone: client.phone,
+        type: client.type,
+        notes: client.notes || '',
+        customSince: client.customSince || null,
+        customLastVisit: client.customLastVisit || null,
+        birthday: client.birthday || null,
+        archived: client.archived,
+        archivedAt: client.archivedAt,
+        createdAt: client.createdAt,
+        updatedAt: client.updatedAt,
+        ownerUid: userId
+      };
+      await setDoc(doc(db, 'users', userId, 'clients', id), payload, { merge: true });
+      await this.clearTombstone(userId, id);
+      if (clientData.id && client.name) {
+        await this.propagateClientNameSnapshot(userId, id, client.name);
+      }
+    }
+
+    return client;
+  }
+
+  public static async createClient(
+    userId: string,
+    clientData: Omit<Client, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<Client> {
+    return this.saveClient(userId, clientData);
+  }
+
+  public static async archiveClient(userId: string, clientId: string, archived: boolean): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      const now = Date.now();
+      await updateDoc(doc(db, 'users', userId, 'clients', clientId), {
+        archived,
+        archivedAt: archived ? now : null,
+        updatedAt: now,
+        ownerUid: userId
+      });
+    }
+  }
+
+  public static async propagateClientNameSnapshot(
+    userId: string,
+    clientId: string,
+    clientName: string
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid' || !clientId || !clientName) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    try {
+      const apptsSnap = await getDocs(
+        query(collection(db, 'users', userId, 'appointments'), where('clientId', '==', clientId))
+      );
+      for (const d of apptsSnap.docs) {
+        if (d.data().clientNameSnapshot !== clientName) {
+          await updateDoc(d.ref, { clientNameSnapshot: clientName, ownerUid: userId });
+        }
+      }
+      const txSnap = await getDocs(
+        query(collection(db, 'users', userId, 'transactions'), where('clientId', '==', clientId))
+      );
+      for (const d of txSnap.docs) {
+        if (d.data().clientNameSnapshot !== clientName) {
+          await updateDoc(d.ref, { clientNameSnapshot: clientName, ownerUid: userId });
+        }
+      }
+    } catch (e) {
+      console.warn('Erro ao propagar nome do cliente:', e);
+    }
+  }
+
+  public static async deleteClient(
+    userId: string,
+    clientId: string,
+    clientNameSnapshot?: string
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID) return;
+    if (clientNameSnapshot) {
+      await this.propagateClientNameSnapshot(userId, clientId, clientNameSnapshot);
+    }
+    await this.deleteEntity(userId, clientId, 'client', 'clients');
+  }
+
+  // ==================== SERVICES ====================
+  public static subscribeToServices(userId: string, onData: (services: ServiceItem[]) => void) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'services');
+      return onSnapshot(collRef, (snapshot) => {
+        const list: ServiceItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const dur = Number(raw.durationMinutes ?? raw.duration ?? 30) || 30;
+          list.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            price: Number(raw.price) || 0,
+            durationMinutes: dur,
+            duration: dur,
+            ownerUid: String(raw.ownerUid || userId),
+            updatedAt: Number(raw.updatedAt || 0)
+          });
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+        onData(list);
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar serviços:', e);
+      return () => {};
+    }
+  }
+
+  public static async saveService(
+    userId: string,
+    serviceData: { id?: string; name: string; price: number; durationMinutes?: number }
+  ): Promise<ServiceItem> {
+    const id = serviceData.id || this.generateUUID();
+    const dur = Math.max(5, Number(serviceData.durationMinutes) || 30);
+    const now = Date.now();
+    const item: ServiceItem = {
+      id,
+      name: serviceData.name.trim(),
+      price: Number(serviceData.price) || 0,
+      durationMinutes: dur,
+      duration: dur,
+      ownerUid: userId,
+      updatedAt: now
+    };
+
+    if (userId === KAROL_PROTECTED_UID) return item;
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      await setDoc(
+        doc(db, 'users', userId, 'services', id),
+        {
+          id: item.id,
+          name: item.name,
+          price: item.price,
+          durationMinutes: item.durationMinutes,
+          ownerUid: userId,
+          updatedAt: now
+        },
+        { merge: true }
+      );
+      await this.clearTombstone(userId, id);
+    }
+
+    return item;
+  }
+
+  public static async createService(
+    userId: string,
+    name: string,
+    price: number,
+    duration = 30
+  ): Promise<ServiceItem> {
+    return this.saveService(userId, { name, price, durationMinutes: duration });
+  }
+
+  public static async deleteService(userId: string, serviceId: string): Promise<void> {
+    return this.deleteEntity(userId, serviceId, 'service', 'services');
+  }
+
+  // ==================== TRANSACTIONS ====================
+  public static subscribeToTransactions(
+    userId: string,
+    onData: (transactions: Transaction[]) => void,
+    onError?: (error: unknown) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'transactions');
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: Transaction[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const createdAt = Number(raw.createdAt) || Date.now();
+            const isoDate = normalizeDateIso(raw.date, createdAt);
+            const desc = String(raw.desc || raw.title || (raw.type === 'saida' ? 'Saída' : 'Entrada'));
+            const snapshotName = String(raw.clientNameSnapshot || raw.clientName || '');
+            list.push({
+              id: docSnap.id,
+              type: raw.type === 'saida' ? 'saida' : 'entrada',
+              desc,
+              value: Number(raw.value) || 0,
+              date: isoDate,
+              clientId: raw.clientId ? String(raw.clientId) : null,
+              paymentMethod: raw.paymentMethod || null,
+              appointmentId: raw.appointmentId ? String(raw.appointmentId) : null,
+              auto: Boolean(raw.auto),
+              createdAt,
+              ownerUid: String(raw.ownerUid || userId),
+              clientNameSnapshot: snapshotName,
+              title: raw.title,
+              clientName: raw.clientName,
+              dateStr: raw.dateStr
+            });
+          });
+          list.sort((a, b) => {
+            const dCmp = (b.date || '').localeCompare(a.date || '');
+            if (dCmp !== 0) return dCmp;
+            return (b.createdAt || 0) - (a.createdAt || 0);
+          });
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar transações financeiras:', err);
+          if (onError) onError(err);
+        }
+      );
+    } catch (e) {
+      if (onError) onError(e);
+      return () => {};
+    }
+  }
+
+  public static async saveTransaction(
+    userId: string,
+    txData: Omit<Transaction, 'id'> & { id?: string }
+  ): Promise<Transaction> {
+    const id = txData.id || this.generateUUID();
+    const createdAt = txData.createdAt || Date.now();
+    const record: Transaction = {
+      id,
+      type: txData.type || 'entrada',
+      desc: (txData.desc || txData.title || '').trim(),
+      value: Number(txData.value) || 0,
+      date: normalizeDateIso(txData.date, createdAt),
+      clientId: txData.clientId || null,
+      paymentMethod: txData.paymentMethod || null,
+      appointmentId: txData.appointmentId || null,
+      auto: Boolean(txData.auto),
+      createdAt,
+      ownerUid: userId,
+      clientNameSnapshot: (txData.clientNameSnapshot || txData.clientName || '').trim()
+    };
+
+    if (userId === KAROL_PROTECTED_UID) return record;
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      await setDoc(
+        doc(db, 'users', userId, 'transactions', id),
+        {
+          id: record.id,
+          type: record.type,
+          desc: record.desc,
+          value: record.value,
+          date: record.date,
+          clientId: record.clientId,
+          paymentMethod: record.paymentMethod,
+          appointmentId: record.appointmentId,
+          auto: record.auto,
+          createdAt: record.createdAt,
+          ownerUid: userId,
+          clientNameSnapshot: record.clientNameSnapshot
+        },
+        { merge: true }
+      );
+      await this.clearTombstone(userId, id);
+    }
+
+    return record;
+  }
+
+  public static async createTransaction(
+    userId: string,
+    txData: Omit<Transaction, 'id'>
+  ): Promise<Transaction> {
+    return this.saveTransaction(userId, txData);
+  }
+
+  public static async deleteTransaction(userId: string, txId: string): Promise<void> {
+    return this.deleteEntity(userId, txId, 'transaction', 'transactions');
+  }
+
+  // ==================== PRODUCTS (ESTOQUE) ====================
+  public static subscribeToProducts(userId: string, onData: (products: Product[]) => void) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'products');
+      return onSnapshot(collRef, (snapshot) => {
+        const list: Product[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          list.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            qty: Number(raw.qty) || 0,
+            minQty: Number(raw.minQty ?? 1) || 0,
+            cost: Number(raw.cost) || 0,
+            price: Number(raw.price) || 0,
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+        onData(list);
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar produtos:', e);
+      return () => {};
+    }
+  }
+
+  public static async saveProduct(
+    userId: string,
+    productData: Omit<Product, 'id'> & { id?: string }
+  ): Promise<Product> {
+    const id = productData.id || this.generateUUID();
+    const record: Product = {
+      id,
+      name: productData.name.trim(),
+      qty: Math.max(0, Number(productData.qty) || 0),
+      minQty: Math.max(0, Number(productData.minQty) || 0),
+      cost: Math.max(0, Number(productData.cost) || 0),
+      price: Math.max(0, Number(productData.price) || 0),
+      ownerUid: userId
+    };
+
+    if (userId === KAROL_PROTECTED_UID) return record;
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      await setDoc(doc(db, 'users', userId, 'products', id), record, { merge: true });
+      await this.clearTombstone(userId, id);
+    }
+
+    return record;
+  }
+
+  public static async deleteProduct(userId: string, productId: string): Promise<void> {
+    return this.deleteEntity(userId, productId, 'product', 'products');
+  }
+
+  // ==================== BLOCKED TIMES ====================
+  public static subscribeToBlockedTimes(
+    userId: string,
+    onData: (blockedTimes: BlockedTime[]) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'blocked_times');
+      return onSnapshot(collRef, (snapshot) => {
+        const list: BlockedTime[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = Number(raw.createdAt) || Date.now();
+          list.push({
+            id: docSnap.id,
+            date: String(raw.date || ''),
+            startTime: String(raw.startTime || raw.start || '12:00'),
+            endTime: String(raw.endTime || raw.end || '13:00'),
+            reason: String(raw.reason || 'Horário bloqueado'),
+            createdAt,
+            updatedAt: Number(raw.updatedAt) || createdAt,
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+        onData(list);
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar bloqueios:', e);
+      return () => {};
+    }
+  }
+
+  public static async saveBlockedTime(
+    userId: string,
+    data: Omit<BlockedTime, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): Promise<BlockedTime> {
+    const now = Date.now();
+    const id = data.id || this.generateUUID();
+    const record: BlockedTime = {
+      id,
+      date: data.date,
+      startTime: data.startTime,
+      endTime: data.endTime,
+      reason: data.reason.trim() || 'Horário bloqueado',
+      createdAt: now,
+      updatedAt: now,
+      ownerUid: userId
+    };
+
+    if (userId === KAROL_PROTECTED_UID) return record;
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      await setDoc(doc(db, 'users', userId, 'blocked_times', id), record, { merge: true });
+      await this.clearTombstone(userId, id);
+    }
+
+    return record;
+  }
+
+  public static async deleteBlockedTime(userId: string, blockedId: string): Promise<void> {
+    return this.deleteEntity(userId, blockedId, 'blocked_time', 'blocked_times');
+  }
+
+  // ==================== SETTINGS (Mobile usa /settings/1) ====================
+  public static subscribeToSettings(
+    userId: string,
+    onData: (settings: BusinessSettings) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      let hasPrimary = false;
+      const doc1 = doc(db, 'users', userId, 'settings', '1');
+      const docLegacy = doc(db, 'users', userId, 'settings', 'business');
+
+      const mapSettings = (raw: Record<string, any>): BusinessSettings => ({
+        id: 1,
+        businessName: String(raw.businessName || raw.companyName || 'Meu Negócio'),
+        businessSubtitle: String(raw.businessSubtitle || raw.subtitle || 'Você está no seu painel de clientes'),
+        notificationsEnabled: raw.notificationsEnabled ?? true,
+        reminderMinutesBefore: Number(raw.reminderMinutesBefore ?? 30) || 30,
+        notifyUpcomingReminder: raw.notifyUpcomingReminder ?? true,
+        notifyCancelledAppointments: raw.notifyCancelledAppointments ?? true,
+        notifyClientArrived: raw.notifyClientArrived ?? true,
+        notifyClientBirthday: raw.notifyClientBirthday ?? true,
+        notifyNewClient: raw.notifyNewClient ?? true,
+        notifyOnlineBookingRequest: raw.notifyOnlineBookingRequest ?? true,
+        businessLogoBase64: String(raw.businessLogoBase64 || ''),
+        ownerUid: String(raw.ownerUid || userId),
+        updatedAt: Number(raw.updatedAt || 0),
+        onlineBookingEnabled: Boolean(raw.onlineBookingEnabled),
+        bookingSlug: String(raw.bookingSlug || ''),
+        bookingWorkingDays: String(raw.bookingWorkingDays || '1,2,3,4,5,6'),
+        bookingStartHour: String(raw.bookingStartHour || '08:00'),
+        bookingEndHour: String(raw.bookingEndHour || '19:00'),
+        bookingSlotStepMinutes: Math.min(120, Math.max(15, Number(raw.bookingSlotStepMinutes ?? 30) || 30)),
+        bookingMinAdvanceHours: Math.min(168, Math.max(0, Number(raw.bookingMinAdvanceHours ?? 2) || 2)),
+        bookingMaxDaysAhead: Math.min(90, Math.max(1, Number(raw.bookingMaxDaysAhead ?? 30) || 30)),
+        bookingBaseUrl: String(raw.bookingBaseUrl || '')
+      });
+
+      const unsub1 = onSnapshot(doc1, (snap) => {
+        if (snap.exists()) {
+          hasPrimary = true;
+          onData(mapSettings(snap.data() as Record<string, any>));
+        }
+      });
+
+      const unsubLegacy = onSnapshot(docLegacy, (snap) => {
+        if (!hasPrimary && snap.exists()) {
+          onData(mapSettings(snap.data() as Record<string, any>));
+        }
+      });
+
+      return () => {
+        unsub1();
+        unsubLegacy();
+      };
+    } catch (e) {
+      console.warn('Erro ao escutar configurações:', e);
+      return () => {};
+    }
+  }
+
+  public static async updateSettings(
+    userId: string,
+    settings: BusinessSettings
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const payload = {
+      ...settings,
+      id: 1,
+      ownerUid: userId,
+      updatedAt: Date.now()
+    };
+    await setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true });
+  }
+
+  // ==================== PROFESSIONALS (EQUIPE) ====================
+  public static subscribeToProfessionals(
+    userId: string,
+    onData: (professionals: Professional[]) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const collRef = collection(db, 'users', userId, 'professionals');
+      return onSnapshot(collRef, (snapshot) => {
+        const list: Professional[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = Number(raw.createdAt) || Date.now();
+          list.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            specialty: String(raw.specialty || ''),
+            phone: String(raw.phone || ''),
+            colorHex: String(raw.colorHex || '#FF6B00'),
+            commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
+            active: raw.active !== undefined ? Boolean(raw.active) : true,
+            availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+            createdAt,
+            updatedAt: Number(raw.updatedAt) || createdAt,
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+        onData(list);
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar profissionais:', e);
+      return () => {};
+    }
+  }
+
+  public static async saveProfessional(
+    userId: string,
+    profData: Omit<Professional, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+  ): Promise<Professional> {
+    const now = Date.now();
+    const id = profData.id || this.generateUUID();
+    const record: Professional = {
+      id,
+      name: profData.name.trim(),
+      specialty: (profData.specialty || '').trim(),
+      phone: (profData.phone || '').trim(),
+      colorHex: (profData.colorHex || '#FF6B00').trim() || '#FF6B00',
+      commissionPercent: Math.min(100, Math.max(0, Number(profData.commissionPercent) || 0)),
+      active: profData.active !== undefined ? Boolean(profData.active) : true,
+      availableOnline: profData.availableOnline !== undefined ? Boolean(profData.availableOnline) : true,
+      createdAt: profData.createdAt || now,
+      updatedAt: now,
+      ownerUid: userId
+    };
+
+    if (userId === KAROL_PROTECTED_UID) return record;
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      await setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true });
+      await this.clearTombstone(userId, id);
+    }
+
+    return record;
+  }
+
+  public static async deleteProfessional(userId: string, professionalId: string): Promise<void> {
+    return this.deleteEntity(userId, professionalId, 'professional', 'professionals');
+  }
+
+  // ==================== PUBLIC BOOKING & ONLINE REQUESTS ====================
+  public static async syncPublicBookingMirror(
+    userId: string,
+    settings: BusinessSettings,
+    services: ServiceItem[],
+    appointments: Appointment[],
+    blockedTimes: BlockedTime[],
+    professionals: Professional[]
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
+    if (!isValidSlug(cleanSlug)) return;
+
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const enabled = Boolean(settings.onlineBookingEnabled);
+    const servicesPayload = enabled
+      ? services
+          .filter((s) => s.name.trim().length > 0)
+          .slice(0, 50)
+          .map((s) => ({
+            id: s.id,
+            name: s.name.trim().slice(0, 100),
+            price: Math.max(0, Number(s.price) || 0),
+            durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
+          }))
+      : [];
+
+    const busySlotsPayload = enabled
+      ? computeFutureBusySlots(appointments, blockedTimes, settings.bookingMaxDaysAhead || 30).map(
+          (slot) => ({
+            date: slot.date,
+            startTime: slot.startTime,
+            durationMinutes: slot.durationMinutes,
+            professionalId: slot.professionalId
+          })
+        )
+      : [];
+
+    const professionalsPayload = enabled
+      ? professionals
+          .filter((p) => p.active && p.availableOnline)
+          .slice(0, 50)
+          .map((p) => ({
+            id: p.id,
+            name: p.name.trim().slice(0, 80),
+            specialty: p.specialty.trim().slice(0, 80),
+            colorHex: (p.colorHex || '#FF6B00').trim().slice(0, 16)
+          }))
+      : [];
+
+    const startHour = isValidHourMinute(settings.bookingStartHour || '')
+      ? settings.bookingStartHour.trim()
+      : '08:00';
+    const endHour = isValidHourMinute(settings.bookingEndHour || '')
+      ? settings.bookingEndHour.trim()
+      : '19:00';
+
+    const payload = {
+      slug: cleanSlug,
+      ownerUid: userId,
+      enabled,
+      businessName: (settings.businessName || 'Meu Negócio').trim().slice(0, 80) || 'Meu Negócio',
+      businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 140),
+      workingDays: parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'),
+      startHour,
+      endHour,
+      slotStepMinutes: Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30)),
+      minAdvanceHours: Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours) || 2)),
+      maxDaysAhead: Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30)),
+      services: servicesPayload,
+      busySlots: busySlotsPayload,
+      professionals: professionalsPayload,
+      updatedAt: serverTimestamp()
+    };
+
+    try {
+      await setDoc(doc(db, 'public_booking', cleanSlug), payload);
+    } catch (e) {
+      console.warn('Erro ao sincronizar espelho público de agendamento:', e);
+    }
+  }
+
+  public static async rotatePublicBookingSlug(
+    userId: string,
+    oldSlug: string,
+    newSettings: BusinessSettings,
+    services: ServiceItem[],
+    appointments: Appointment[],
+    blockedTimes: BlockedTime[],
+    professionals: Professional[]
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    await this.syncPublicBookingMirror(
+      userId,
+      newSettings,
+      services,
+      appointments,
+      blockedTimes,
+      professionals
+    );
+    const cleanOld = sanitizeSlug(oldSlug);
+    const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
+    if (cleanOld && cleanOld !== cleanNew && isValidSlug(cleanOld)) {
+      const { db, isConfigured } = this.getDb();
+      if (isConfigured && db) {
+        try {
+          await deleteDoc(doc(db, 'public_booking', cleanOld));
+        } catch (e) {
+          console.warn('Não foi possível remover slug anterior:', e);
+        }
+      }
+    }
+  }
+
+  public static subscribeToOnlineBookingRequests(
+    userId: string,
+    slug: string,
+    onData: (requests: OnlineBookingRequest[]) => void
+  ) {
+    const cleanSlug = sanitizeSlug(slug || '');
+    if (!isValidSlug(cleanSlug)) {
+      onData([]);
+      return () => {};
+    }
+
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const q = query(
+        collection(db, 'public_booking', cleanSlug, 'requests'),
+        where('ownerUid', '==', userId)
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const list: OnlineBookingRequest[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const toMs = (val: any, fallback: number): number => {
+              if (val instanceof Timestamp) return val.toMillis();
+              if (val && typeof val.toMillis === 'function') return val.toMillis();
+              const num = Number(val);
+              return Number.isFinite(num) && num > 0 ? num : fallback;
+            };
+            const createdAt = toMs(raw.createdAt, Date.now());
+            const updatedAt = toMs(raw.updatedAt, createdAt);
+            list.push({
+              id: docSnap.id,
+              slug: String(raw.slug || cleanSlug),
+              ownerUid: String(raw.ownerUid || userId),
+              clientName: String(raw.clientName || ''),
+              clientPhone: String(raw.clientPhone || ''),
+              serviceId: String(raw.serviceId || ''),
+              serviceName: String(raw.serviceName || ''),
+              servicePrice: Number(raw.servicePrice) || 0,
+              durationMinutes: Math.min(720, Math.max(5, Number(raw.durationMinutes) || 30)),
+              date: String(raw.date || ''),
+              time: String(raw.time || ''),
+              notes: String(raw.notes || ''),
+              status: (raw.status as OnlineBookingRequest['status']) || 'pendente',
+              appointmentId: raw.appointmentId ? String(raw.appointmentId) : null,
+              clientId: raw.clientId ? String(raw.clientId) : null,
+              rejectionReason: raw.rejectionReason ? String(raw.rejectionReason) : null,
+              source: String(raw.source || 'web_link'),
+              createdAt,
+              updatedAt,
+              professionalId: raw.professionalId ? String(raw.professionalId) : null,
+              professionalName: String(raw.professionalName || '')
+            });
+          });
+          list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar solicitações online:', err);
+        }
+      );
+    } catch (e) {
+      console.warn('Erro ao iniciar listener de solicitações online:', e);
+      return () => {};
+    }
+  }
+
+  public static async pushBookingRequestDecision(
+    userId: string,
+    slug: string,
+    requestId: string,
+    decision: {
+      status: 'aprovado' | 'recusado';
+      appointmentId?: string | null;
+      clientId?: string | null;
+      rejectionReason?: string | null;
+    }
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    const cleanSlug = sanitizeSlug(slug);
+    if (!isValidSlug(cleanSlug) || !requestId) return;
+
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const updates: Record<string, any> = {
+      status: decision.status,
+      updatedAt: serverTimestamp()
+    };
+    if (decision.appointmentId) updates.appointmentId = decision.appointmentId;
+    if (decision.clientId) updates.clientId = decision.clientId;
+    if (decision.rejectionReason && decision.rejectionReason.trim()) {
+      updates.rejectionReason = decision.rejectionReason.trim().slice(0, 240);
+    }
+
+    await updateDoc(doc(db, 'public_booking', cleanSlug, 'requests', requestId), updates);
+  }
+
+  // ==================== SUBSCRIPTION, ADMIN & APP CONFIG ====================
+  public static subscribeToSubscription(
+    userId: string,
+    onData: (sub: SubscriptionData) => void
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const docRef = doc(db, 'subscriptions', userId);
+      return onSnapshot(docRef, (docSnap) => {
+        if (docSnap.exists()) {
+          onData(docSnap.data() as SubscriptionData);
+        }
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar assinatura:', e);
+      return () => {};
+    }
+  }
+
+  public static subscribeToAllSubscriptions(onData: (subs: SubscriptionData[]) => void) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      return onSnapshot(
+        collection(db, 'subscriptions'),
+        (snapshot) => {
+          const list: SubscriptionData[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as SubscriptionData;
+            list.push({ ...raw, userId: raw.userId || docSnap.id });
+          });
+          list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+          onData(list);
+        },
+        (err) => console.warn('Erro ao listar assinaturas (Admin):', err)
+      );
+    } catch (e) {
+      console.warn('Erro ao escutar todas assinaturas:', e);
+      return () => {};
+    }
+  }
+
+  public static async adminUpdateSubscription(
+    targetUserId: string,
+    updates: {
+      status: SubscriptionData['status'];
+      validUntil: number;
+      planType: string;
+      notes: string;
+    }
+  ): Promise<void> {
+    if (!targetUserId || targetUserId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    await setDoc(
+      doc(db, 'subscriptions', targetUserId),
+      {
+        status: updates.status,
+        validUntil: updates.validUntil,
+        planType: updates.planType,
+        notes: updates.notes,
+        paymentReported: false,
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+  }
+
+  public static subscribeToAppConfig(onData: (config: AppConfigPayment) => void) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const docRef = doc(db, 'app_config', 'payment');
+      return onSnapshot(docRef, (docSnap) => {
+        if (docSnap.exists()) {
+          onData(docSnap.data() as AppConfigPayment);
+        }
+      });
+    } catch (e) {
+      console.warn('Erro ao escutar app_config:', e);
+      return () => {};
+    }
+  }
+
+  public static async updateAppConfig(config: AppConfigPayment): Promise<void> {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+    await setDoc(
+      doc(db, 'app_config', 'payment'),
+      { ...config, updatedAt: Date.now() },
+      { merge: true }
+    );
+  }
+
+  public static async reportPixPayment(userId: string): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+    await setDoc(
+      doc(db, 'subscriptions', userId),
+      { paymentReported: true, paymentReportedAt: Date.now(), updatedAt: Date.now() },
+      { merge: true }
+    );
+  }
+
+  // ==================== TOMBSTONES & SAFE DELETION ====================
+  private static async clearTombstone(userId: string, entityId: string): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+    try {
+      await deleteDoc(doc(db, 'users', userId, 'tombstones', entityId));
+    } catch {
+      // ignore if not present
+    }
+  }
+
+  private static async deleteEntity(
+    userId: string,
+    entityId: string,
+    entityType: SyncTombstone['entityType'],
+    collectionName: string
+  ): Promise<void> {
+    if (userId === KAROL_PROTECTED_UID) {
+      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+      return;
+    }
+
+    const { db, isConfigured } = this.getDb();
+    if (isConfigured && db && userId !== 'demo-owner-uid') {
+      const now = Date.now();
+      await deleteDoc(doc(db, 'users', userId, collectionName, entityId));
+      await setDoc(doc(db, 'users', userId, 'tombstones', entityId), {
+        entityType,
+        deletedAt: now
+      });
+    }
+  }
+}
