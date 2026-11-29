@@ -137,8 +137,8 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
     });
   }, [allSubscriptions, subSearch, subFilter]);
 
-  // REGRA DE SEGURANÇA: Profissional nunca vê o Painel do Dono
-  if (!isOpen || currentRole !== 'dono') return null;
+  // REGRA DE SEGURANÇA: Somente a conta Admin (becca2julia@gmail.com) acessa o Painel do Dono
+  if (!isOpen || !isAdmin || currentRole !== 'dono') return null;
 
   const handleCopyPix = () => {
     navigator.clipboard.writeText(appConfig.pixKey);

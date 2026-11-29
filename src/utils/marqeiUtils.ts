@@ -645,10 +645,9 @@ export function isSubscriptionActive(sub?: SubscriptionData | null): boolean {
 
 export function hasBusinessAccess(
   sub?: SubscriptionData | null,
-  isAdmin = false,
-  isDemo = false
+  isAdmin = false
 ): boolean {
-  if (isAdmin || isDemo) return true;
+  if (isAdmin) return true;
   return isSubscriptionActive(sub) && isBusinessPlan(sub);
 }
 

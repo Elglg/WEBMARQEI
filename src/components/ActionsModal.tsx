@@ -242,11 +242,7 @@ export const ActionsModal: React.FC<ActionsModalProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
-                  if (onOpenPixSubscription) {
-                    onOpenPixSubscription();
-                  } else {
-                    onOpenOwnerPanel();
-                  }
+                  onOpenPixSubscription?.();
                 }}
                 className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
               >

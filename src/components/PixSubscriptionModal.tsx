@@ -235,15 +235,16 @@ export const PixSubscriptionModal: React.FC<PixSubscriptionModalProps> = ({
 
             <div className="p-3 rounded-xl bg-[#F6F6F8] border border-[#D6D6DC] flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-[11px] text-[#4A4A56]">Chave Pix ({appConfig.pixKeyType}):</p>
+                <p className="text-[11px] text-[#4A4A56]">Chave Pix ({appConfig.pixKeyType || 'Pix'}):</p>
                 <p className="text-xs font-bold text-[#0F0F12] truncate select-all">
-                  {appConfig.pixKey}
+                  {appConfig.pixKey || 'Carregando dados Pix...'}
                 </p>
               </div>
               <button
                 type="button"
+                disabled={!appConfig.pixKey}
                 onClick={() => copyText(appConfig.pixKey, 'key')}
-                className="p-2 rounded-lg bg-white border border-[#D6D6DC] text-[#FF7A1A] hover:bg-[#FFF0E2] cursor-pointer shrink-0"
+                className="p-2 rounded-lg bg-white border border-[#D6D6DC] text-[#FF7A1A] hover:bg-[#FFF0E2] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                 title="Copiar Chave Pix"
               >
                 {copiedKey ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
@@ -252,8 +253,9 @@ export const PixSubscriptionModal: React.FC<PixSubscriptionModalProps> = ({
 
             <button
               type="button"
+              disabled={!pixCopiaECola}
               onClick={() => copyText(pixCopiaECola, 'payload')}
-              className="w-full min-h-[44px] rounded-xl border border-[#FF7A1A] text-[#D95500] hover:bg-[#FFF0E2]/50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+              className="w-full min-h-[44px] rounded-xl border border-[#FF7A1A] text-[#D95500] hover:bg-[#FFF0E2]/50 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {copiedPayload ? <Check className="w-4 h-4" /> : <QrCode className="w-4 h-4" />}
               <span>

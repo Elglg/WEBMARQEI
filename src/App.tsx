@@ -31,14 +31,7 @@ import {
   INITIAL_USER_PROFILE,
   INITIAL_SETTINGS,
   INITIAL_APP_CONFIG,
-  INITIAL_SUBSCRIPTION,
-  DEMO_SERVICES,
-  DEMO_CLIENTS,
-  DEMO_TRANSACTIONS,
-  DEMO_PRODUCTS,
-  DEMO_BLOCKED_TIMES,
-  DEMO_PROFESSIONALS,
-  DEMO_BOOKING_REQUESTS
+  INITIAL_SUBSCRIPTION
 } from './data/initialData';
 
 import {
@@ -77,6 +70,8 @@ import {
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthLoading, setIsAuthLoading] = useState<boolean>(true);
+  const [isEmailVerified, setIsEmailVerified] = useState<boolean>(false);
   const [currentUid, setCurrentUid] = useState<string | null>(null);
 
   const [profile, setProfile] = useState(INITIAL_USER_PROFILE);
@@ -135,9 +130,11 @@ export default function App() {
 
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
-  const isAdmin = profile.email.toLowerCase() === 'becca2julia@gmail.com';
-  const isDemo = currentUid === 'demo-owner-uid';
-  const businessAccess = hasBusinessAccess(subscription, isAdmin, isDemo);
+  const isAdmin =
+    isAuthenticated &&
+    isEmailVerified &&
+    profile.email.trim().toLowerCase() === 'becca2julia@gmail.com';
+  const businessAccess = hasBusinessAccess(subscription, isAdmin);
 
   useEffect(() => {
     const { isConfigured } = initializeMarqeiFirebase();
@@ -146,20 +143,33 @@ export default function App() {
     if (isConfigured) {
       const unsubscribeAuth = AuthService.subscribeToAuthState((user) => {
         if (user) {
-          handleLoginSuccess(user.email || 'usuario@marqei.com', user.uid);
+          handleLoginSuccess(
+            user.email || '',
+            user.uid,
+            user.displayName || undefined,
+            user.photoURL || undefined,
+            Boolean(user.emailVerified)
+          );
+        } else {
+          setCurrentUid(null);
+          setIsEmailVerified(false);
+          setIsAuthenticated(false);
         }
+        setIsAuthLoading(false);
       });
       return () => unsubscribeAuth();
+    } else {
+      setIsAuthLoading(false);
     }
   }, []);
 
   // Sincronização em tempo real com Cloud Firestore (mesmas coleções e schemas do Android)
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || currentUid === 'demo-owner-uid') {
+    if (!isFirebaseLive || !currentUid) {
       return;
     }
 
-    // Zera estado local antes de receber snapshots reais (nunca mistura dados demo com reais)
+    // Zera estado local antes de receber snapshots reais
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -203,8 +213,8 @@ export default function App() {
 
   // Listener de Solicitações Online (Plano Business + Slug válido)
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || isDemo || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
-      if (!isDemo) setOnlineBookingRequests([]);
+    if (!isFirebaseLive || !currentUid || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+      setOnlineBookingRequests([]);
       return;
     }
     const unsubReq = MarqeiService.subscribeToOnlineBookingRequests(
@@ -213,21 +223,21 @@ export default function App() {
       setOnlineBookingRequests
     );
     return () => unsubReq();
-  }, [isFirebaseLive, currentUid, isDemo, businessAccess, settings.bookingSlug]);
+  }, [isFirebaseLive, currentUid, businessAccess, settings.bookingSlug]);
 
-  // Listener Admin de todas as assinaturas (becca2julia@gmail.com)
+  // Listener Admin de todas as assinaturas (exclusivo da conta Admin)
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || isDemo || !isAdmin) {
+    if (!isFirebaseLive || !currentUid || !isAdmin) {
       setAllSubscriptions([]);
       return;
     }
     const unsubAll = MarqeiService.subscribeToAllSubscriptions(setAllSubscriptions);
     return () => unsubAll();
-  }, [isFirebaseLive, currentUid, isDemo, isAdmin]);
+  }, [isFirebaseLive, currentUid, isAdmin]);
 
   // Sincronização automática do espelho público /public_booking/{slug}
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || isDemo || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+    if (!isFirebaseLive || !currentUid || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
       return;
     }
     const timer = setTimeout(() => {
@@ -241,29 +251,25 @@ export default function App() {
       );
     }, 450);
     return () => clearTimeout(timer);
-  }, [isFirebaseLive, currentUid, isDemo, businessAccess, settings, services, appointments, blockedTimes, professionals]);
+  }, [isFirebaseLive, currentUid, businessAccess, settings, services, appointments, blockedTimes, professionals]);
 
-  const handleLoginSuccess = (userEmail: string, userUid: string) => {
+  const handleLoginSuccess = (
+    userEmail: string,
+    userUid: string,
+    displayName?: string,
+    photoUrl?: string,
+    emailVerified = true
+  ) => {
     setCurrentUid(userUid);
+    setIsEmailVerified(emailVerified);
     setProfile((prev) => ({
       ...prev,
       id: userUid,
       email: userEmail,
-      displayName: userEmail.split('@')[0] || 'Meu Negócio'
+      displayName: displayName || userEmail.split('@')[0] || 'Meu Negócio',
+      photoUrl: photoUrl || prev.photoUrl
     }));
-    setIsAuthenticated(true);
-  };
-
-  const handleEnterDemoMode = () => {
-    setCurrentUid('demo-owner-uid');
-    setServices(DEMO_SERVICES);
-    setClients(DEMO_CLIENTS);
-    setTransactions(DEMO_TRANSACTIONS);
-    setProducts(DEMO_PRODUCTS);
-    setBlockedTimes(DEMO_BLOCKED_TIMES);
-    setProfessionals(DEMO_PROFESSIONALS);
-    setOnlineBookingRequests(DEMO_BOOKING_REQUESTS);
-    setAppointments([]);
+    setCurrentRole('dono');
     setIsAuthenticated(true);
   };
 
@@ -274,6 +280,10 @@ export default function App() {
       console.warn('Erro ao deslogar:', e);
     }
     setCurrentUid(null);
+    setIsEmailVerified(false);
+    setProfile(INITIAL_USER_PROFILE);
+    setSettings(INITIAL_SETTINGS);
+    setSubscription(INITIAL_SUBSCRIPTION);
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -284,6 +294,8 @@ export default function App() {
     setOnlineBookingRequests([]);
     setAllSubscriptions([]);
     setSelectedAgendaProfId(null);
+    setIsOwnerPanelOpen(false);
+    setIsSyncModalOpen(false);
     setIsAuthenticated(false);
     setActiveTab('inicio');
   };
@@ -319,7 +331,8 @@ export default function App() {
     professionalNameSnapshot?: string;
     commissionPercent?: number | null;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const client = clients.find((c) => c.id === data.clientId);
     const resolvedName = resolveClientName(client, data.clientName, undefined);
     const resolvedPhone = data.clientPhone || client?.phone || '';
@@ -387,7 +400,8 @@ export default function App() {
   };
 
   const handleFinalizeOnly = async (appointmentId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const updates: Partial<Appointment> = { status: 'concluido' };
     setAppointments((prev) =>
       prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
@@ -399,7 +413,8 @@ export default function App() {
   };
 
   const handleReopenAppointment = async (appointmentId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const updates: Partial<Appointment> = { status: 'agendado' };
     setAppointments((prev) =>
       prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
@@ -411,7 +426,8 @@ export default function App() {
   };
 
   const handleCancelAppointment = async (appointmentId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const updates: Partial<Appointment> = { status: 'cancelado' };
     setAppointments((prev) =>
       prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
@@ -422,7 +438,8 @@ export default function App() {
   // Fechar conta idêntico ao MainViewModel.closeAccount do Android:
   // Agrupa todos os agendamentos do cliente no mesmo dia, cria 1 Transaction real e marca como concluído/pago
   const handleCloseAccount = async (appointmentId: string, paymentMethod: PaymentMethod) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const target = appointments.find((a) => a.id === appointmentId);
     if (!target) return;
 
@@ -492,7 +509,8 @@ export default function App() {
     amount: number,
     paymentMethod: PaymentMethod
   ) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const target = appointments.find((a) => a.id === appointmentId);
     if (!target) return;
 
@@ -545,7 +563,8 @@ export default function App() {
 
   // ==================== TRANSACTIONS HANDLERS ====================
   const handleSaveTransaction = async (txData: Omit<Transaction, 'id'> & { id?: string }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const saved = await MarqeiService.saveTransaction(targetUid, txData);
     setTransactions((prev) => {
       if (txData.id) {
@@ -556,7 +575,8 @@ export default function App() {
   };
 
   const handleDeleteTransaction = async (txId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setTransactions((prev) => prev.filter((t) => t.id !== txId));
     await MarqeiService.deleteTransaction(targetUid, txId);
   };
@@ -572,7 +592,8 @@ export default function App() {
     customSince?: string;
     customLastVisit?: string;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const saved = await MarqeiService.saveClient(targetUid, clientData);
     setClients((prev) => {
       if (clientData.id) {
@@ -586,7 +607,8 @@ export default function App() {
   };
 
   const handleArchiveClient = async (clientId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setClients((prev) =>
       prev.map((c) => (c.id === clientId ? { ...c, archived: true, archivedAt: Date.now() } : c))
     );
@@ -594,7 +616,8 @@ export default function App() {
   };
 
   const handleRestoreClient = async (clientId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setClients((prev) =>
       prev.map((c) => (c.id === clientId ? { ...c, archived: false, archivedAt: null } : c))
     );
@@ -602,7 +625,8 @@ export default function App() {
   };
 
   const handleDeleteClient = async (clientId: string, clientName: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setClients((prev) => prev.filter((c) => c.id !== clientId));
     await MarqeiService.deleteClient(targetUid, clientId, clientName);
   };
@@ -614,7 +638,8 @@ export default function App() {
     price: number;
     durationMinutes: number;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const saved = await MarqeiService.saveService(targetUid, srvData);
     setServices((prev) => {
       if (srvData.id) {
@@ -625,14 +650,16 @@ export default function App() {
   };
 
   const handleDeleteService = async (serviceId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setServices((prev) => prev.filter((s) => s.id !== serviceId));
     await MarqeiService.deleteService(targetUid, serviceId);
   };
 
   // ==================== INVENTORY (PRODUCTS) HANDLERS ====================
   const handleSaveProduct = async (prodData: Omit<Product, 'id'> & { id?: string }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const saved = await MarqeiService.saveProduct(targetUid, prodData);
     setProducts((prev) => {
       if (prodData.id) {
@@ -643,13 +670,15 @@ export default function App() {
   };
 
   const handleDeleteProduct = async (productId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setProducts((prev) => prev.filter((p) => p.id !== productId));
     await MarqeiService.deleteProduct(targetUid, productId);
   };
 
   const handleRegisterProductUse = async (productId: string, quantity: number) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const prod = products.find((p) => p.id === productId);
     if (!prod || quantity <= 0 || quantity > prod.qty) return;
     const updated = { ...prod, qty: prod.qty - quantity };
@@ -664,21 +693,24 @@ export default function App() {
     endTime: string;
     reason: string;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const saved = await MarqeiService.saveBlockedTime(targetUid, data);
     setBlockedTimes((prev) => (prev.some((b) => b.id === saved.id) ? prev : [...prev, saved]));
     setSelectedDate(data.date);
   };
 
   const handleDeleteBlockedTime = async (blockedId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setBlockedTimes((prev) => prev.filter((b) => b.id !== blockedId));
     await MarqeiService.deleteBlockedTime(targetUid, blockedId);
   };
 
   // ==================== SETTINGS HANDLERS ====================
   const handleUpdateSettings = async (updates: Partial<BusinessSettings>) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const next: BusinessSettings = {
       ...settings,
       ...updates,
@@ -713,7 +745,8 @@ export default function App() {
     active: boolean;
     availableOnline: boolean;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const existing = profData.id ? professionals.find((p) => p.id === profData.id) : undefined;
     const saved = await MarqeiService.saveProfessional(targetUid, {
       ...profData,
@@ -730,7 +763,8 @@ export default function App() {
   };
 
   const handleDeleteProfessional = async (professionalId: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     setProfessionals((prev) => prev.filter((p) => p.id !== professionalId));
     if (selectedAgendaProfId === professionalId) {
       setSelectedAgendaProfId(null);
@@ -749,7 +783,8 @@ export default function App() {
     maxDaysAhead: number;
     baseUrl: string;
   }) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
       ...settings,
@@ -789,7 +824,8 @@ export default function App() {
   };
 
   const handleRotateBookingSlug = async (newSlug: string) => {
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
       ...settings,
@@ -832,7 +868,8 @@ export default function App() {
       return { ok: false, message: `Conflito na agenda: ${conflict}` };
     }
 
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return { ok: false, message: 'Usuário não autenticado.' };
+    const targetUid = currentUid;
     const reqDigits = normalizePhoneForWhatsApp(req.clientPhone);
     const reqNameLower = (req.clientName || '').trim().toLowerCase();
 
@@ -923,7 +960,8 @@ export default function App() {
   const handleRejectBookingRequest = async (requestId: string, reason?: string) => {
     const req = onlineBookingRequests.find((r) => r.id === requestId);
     if (!req) return;
-    const targetUid = currentUid || 'demo-owner-uid';
+    if (!currentUid) return;
+    const targetUid = currentUid;
 
     setOnlineBookingRequests((prev) =>
       prev.map((item) =>
@@ -966,18 +1004,20 @@ export default function App() {
     await MarqeiService.updateAppConfig(config);
   };
 
-  if (!isAuthenticated) {
+  if (isAuthLoading) {
     return (
-      <LoginView
-        onLoginSuccess={handleLoginSuccess}
-        onEnterDemoMode={handleEnterDemoMode}
-        isFirebaseConfigured={isFirebaseLive}
-        onSaveApiKey={handleSaveApiKey}
-      />
+      <div className="min-h-screen bg-[#FFFDF9] flex flex-col items-center justify-center p-6">
+        <div className="w-10 h-10 rounded-full border-3 border-[#FFEAD5] border-t-[#FF6B00] animate-spin" />
+        <p className="text-xs font-medium text-[#4A4A56] mt-3">Carregando MARQEI...</p>
+      </div>
     );
   }
 
-  const canToggleRole = isAdmin || isDemo;
+  if (!isAuthenticated || !currentUid) {
+    return <LoginView onLoginSuccess={handleLoginSuccess} />;
+  }
+
+  const canToggleRole = isAdmin;
   const pendingOnlineRequestsCount = businessAccess
     ? onlineBookingRequests.filter((r) => r.status === 'pendente').length
     : 0;
@@ -995,14 +1035,16 @@ export default function App() {
         trialDaysRemaining={trialDaysRemaining}
         pendingOnlineRequestsCount={pendingOnlineRequestsCount}
         onEditBusiness={() => setIsEditBusinessOpen(true)}
-        onOpenOwnerPanel={() => setIsOwnerPanelOpen(true)}
+        onOpenOwnerPanel={() => {
+          if (isAdmin) setIsOwnerPanelOpen(true);
+        }}
         onOpenPix={() => {
           setPixInitialTier('individual');
           setIsPixModalOpen(true);
         }}
         onOpenOnlineRequests={() => setIsOnlineRequestsOpen(true)}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
-        onOpenSyncModal={() => setIsSyncModalOpen(true)}
+        onOpenSyncModal={isAdmin ? () => setIsSyncModalOpen(true) : undefined}
         onToggleRole={handleToggleRole}
         onLogout={handleLogout}
       />
@@ -1157,24 +1199,28 @@ export default function App() {
           setIsPixModalOpen(true);
         }}
         onRequireBusinessUpgrade={(featureName) => setBusinessUpgradeFeature(featureName)}
-        onOpenOwnerPanel={() => setIsOwnerPanelOpen(true)}
+        onOpenOwnerPanel={() => {
+          if (isAdmin) setIsOwnerPanelOpen(true);
+        }}
       />
 
-      <OwnerPanelModal
-        isOpen={isOwnerPanelOpen}
-        onClose={() => setIsOwnerPanelOpen(false)}
-        currentRole={currentRole}
-        isAdmin={isAdmin}
-        settings={settings}
-        subscription={subscription}
-        appConfig={appConfig}
-        allSubscriptions={allSubscriptions}
-        onUpdateSettings={handleUpdateSettings}
-        onReportPayment={handleReportPixPayment}
-        onAdminUpdateSubscription={handleAdminUpdateSubscription}
-        onUpdateAppConfig={handleUpdateAppConfig}
-        onToggleRole={handleToggleRole}
-      />
+      {isAdmin && (
+        <OwnerPanelModal
+          isOpen={isOwnerPanelOpen}
+          onClose={() => setIsOwnerPanelOpen(false)}
+          currentRole={currentRole}
+          isAdmin={isAdmin}
+          settings={settings}
+          subscription={subscription}
+          appConfig={appConfig}
+          allSubscriptions={allSubscriptions}
+          onUpdateSettings={handleUpdateSettings}
+          onReportPayment={handleReportPixPayment}
+          onAdminUpdateSubscription={handleAdminUpdateSubscription}
+          onUpdateAppConfig={handleUpdateAppConfig}
+          onToggleRole={handleToggleRole}
+        />
+      )}
 
       <AppointmentModal
         isOpen={isAppointmentModalOpen}
@@ -1320,12 +1366,14 @@ export default function App() {
         onSave={handleUpdateSettings}
       />
 
-      <FirebaseSyncModal
-        isOpen={isSyncModalOpen}
-        onClose={() => setIsSyncModalOpen(false)}
-        isFirebaseLive={isFirebaseLive}
-        onSaveApiKey={handleSaveApiKey}
-      />
+      {isAdmin && (
+        <FirebaseSyncModal
+          isOpen={isSyncModalOpen}
+          onClose={() => setIsSyncModalOpen(false)}
+          isFirebaseLive={isFirebaseLive}
+          onSaveApiKey={handleSaveApiKey}
+        />
+      )}
 
       <EquipeModal
         isOpen={isEquipeOpen}
@@ -1339,7 +1387,7 @@ export default function App() {
         isOpen={isBookingLinkOpen}
         onClose={() => setIsBookingLinkOpen(false)}
         settings={settings}
-        userUid={currentUid || 'demo-owner-uid'}
+        userUid={currentUid}
         pendingRequestsCount={pendingOnlineRequestsCount}
         onOpenRequests={() => setIsOnlineRequestsOpen(true)}
         onSaveConfig={handleSaveOnlineBookingConfig}

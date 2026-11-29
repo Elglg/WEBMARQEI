@@ -15,7 +15,7 @@ interface MobileHeaderProps {
   onOpenPix?: () => void;
   onOpenOnlineRequests?: () => void;
   onOpenNotifications: () => void;
-  onOpenSyncModal: () => void;
+  onOpenSyncModal?: () => void;
   onToggleRole: () => void;
   onLogout: () => void;
 }
@@ -113,14 +113,16 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
             <Bell className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenSyncModal}
-            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
-            title="Sincronização em Nuvem"
-          >
-            <Cloud className="w-4 h-4" />
-          </button>
+          {isAdmin && onOpenSyncModal && (
+            <button
+              type="button"
+              onClick={onOpenSyncModal}
+              className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
+              title="Sincronização em Nuvem"
+            >
+              <Cloud className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"

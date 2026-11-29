@@ -207,13 +207,13 @@ export class MarqeiService {
           : null
     };
 
-    if (userId === KAROL_PROTECTED_UID) {
-      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+    if (!userId || userId === KAROL_PROTECTED_UID) {
+      if (userId === KAROL_PROTECTED_UID) console.warn('Operação protegida.');
       return record;
     }
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       const firestorePayload: Record<string, any> = {
         id: record.id,
         clientId: record.clientId,
@@ -260,13 +260,13 @@ export class MarqeiService {
     appointmentId: string,
     updates: Partial<Appointment>
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID) {
-      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+    if (!userId || userId === KAROL_PROTECTED_UID) {
+      if (userId === KAROL_PROTECTED_UID) console.warn('Operação protegida.');
       return;
     }
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       const payload: Record<string, any> = {
         ...updates,
         ownerUid: userId,
@@ -356,13 +356,13 @@ export class MarqeiService {
       updatedAt: now
     };
 
-    if (userId === KAROL_PROTECTED_UID) {
-      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+    if (!userId || userId === KAROL_PROTECTED_UID) {
+      if (userId === KAROL_PROTECTED_UID) console.warn('Operação protegida.');
       return client;
     }
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       const payload: Record<string, any> = {
         id: client.id,
         name: client.name,
@@ -396,9 +396,9 @@ export class MarqeiService {
   }
 
   public static async archiveClient(userId: string, clientId: string, archived: boolean): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID) return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       const now = Date.now();
       await updateDoc(doc(db, 'users', userId, 'clients', clientId), {
         archived,
@@ -414,7 +414,7 @@ export class MarqeiService {
     clientId: string,
     clientName: string
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid' || !clientId || !clientName) return;
+    if (!userId || userId === KAROL_PROTECTED_UID || !clientId || !clientName) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
@@ -500,10 +500,10 @@ export class MarqeiService {
       updatedAt: now
     };
 
-    if (userId === KAROL_PROTECTED_UID) return item;
+    if (!userId || userId === KAROL_PROTECTED_UID) return item;
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       await setDoc(
         doc(db, 'users', userId, 'services', id),
         {
@@ -613,10 +613,10 @@ export class MarqeiService {
       clientNameSnapshot: (txData.clientNameSnapshot || txData.clientName || '').trim()
     };
 
-    if (userId === KAROL_PROTECTED_UID) return record;
+    if (!userId || userId === KAROL_PROTECTED_UID) return record;
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       await setDoc(
         doc(db, 'users', userId, 'transactions', id),
         {
@@ -697,10 +697,10 @@ export class MarqeiService {
       ownerUid: userId
     };
 
-    if (userId === KAROL_PROTECTED_UID) return record;
+    if (!userId || userId === KAROL_PROTECTED_UID) return record;
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       await setDoc(doc(db, 'users', userId, 'products', id), record, { merge: true });
       await this.clearTombstone(userId, id);
     }
@@ -763,10 +763,10 @@ export class MarqeiService {
       ownerUid: userId
     };
 
-    if (userId === KAROL_PROTECTED_UID) return record;
+    if (!userId || userId === KAROL_PROTECTED_UID) return record;
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       await setDoc(doc(db, 'users', userId, 'blocked_times', id), record, { merge: true });
       await this.clearTombstone(userId, id);
     }
@@ -844,7 +844,7 @@ export class MarqeiService {
     userId: string,
     settings: BusinessSettings
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
@@ -915,10 +915,10 @@ export class MarqeiService {
       ownerUid: userId
     };
 
-    if (userId === KAROL_PROTECTED_UID) return record;
+    if (!userId || userId === KAROL_PROTECTED_UID) return record;
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       await setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true });
       await this.clearTombstone(userId, id);
     }
@@ -939,7 +939,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[]
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
     if (!isValidSlug(cleanSlug)) return;
 
@@ -1023,7 +1023,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[]
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     await this.syncPublicBookingMirror(
       userId,
       newSettings,
@@ -1127,7 +1127,7 @@ export class MarqeiService {
       rejectionReason?: string | null;
     }
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const cleanSlug = sanitizeSlug(slug);
     if (!isValidSlug(cleanSlug) || !requestId) return;
 
@@ -1247,7 +1247,7 @@ export class MarqeiService {
   }
 
   public static async reportPixPayment(userId: string): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
     await setDoc(
@@ -1259,7 +1259,7 @@ export class MarqeiService {
 
   // ==================== TOMBSTONES & SAFE DELETION ====================
   private static async clearTombstone(userId: string, entityId: string): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID || userId === 'demo-owner-uid') return;
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
     try {
@@ -1275,13 +1275,13 @@ export class MarqeiService {
     entityType: SyncTombstone['entityType'],
     collectionName: string
   ): Promise<void> {
-    if (userId === KAROL_PROTECTED_UID) {
-      console.warn('Operação bloqueada para preservar dados da conta da Karol.');
+    if (!userId || userId === KAROL_PROTECTED_UID) {
+      if (userId === KAROL_PROTECTED_UID) console.warn('Operação protegida.');
       return;
     }
 
     const { db, isConfigured } = this.getDb();
-    if (isConfigured && db && userId !== 'demo-owner-uid') {
+    if (isConfigured && db) {
       const now = Date.now();
       await deleteDoc(doc(db, 'users', userId, collectionName, entityId));
       await setDoc(doc(db, 'users', userId, 'tombstones', entityId), {
