@@ -8,7 +8,8 @@ import {
   Lock,
   CalendarCheck,
   Trash2,
-  BellRing
+  BellRing,
+  Ban
 } from 'lucide-react';
 import { Appointment, BlockedTime, Client, Professional } from '../types/marqei';
 import {
@@ -178,22 +179,24 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
 
   return (
     <div className="space-y-4 pb-24 relative">
-      {/* Top Bar: Visualização Diária + Hoje + Calendário + Bloquear */}
+      {/* Top Bar: Visualização Diária + Hoje + Calendário (idêntico ao mobile) */}
       <div className="flex items-center justify-between px-1 gap-2">
         <h2 className="text-lg font-bold text-[#0F0F12]">Visualização Diária</h2>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenBlockModal}
-            className="px-3 py-1.5 rounded-xl bg-[#FFF0E2] text-[#D95500] text-xs font-bold hover:bg-[#ffe3c8] transition cursor-pointer"
+            title="Bloquear horário"
+            className="h-9 px-2.5 rounded-xl bg-[#FFF0E2]/80 text-[#D95500] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#ffe3c8] transition cursor-pointer"
           >
-            Bloquear
+            <Ban className="w-4 h-4" />
+            <span className="hidden sm:inline">Bloquear</span>
           </button>
           <button
             type="button"
             onClick={() => onDateChange(getTodayIsoDate())}
             title="Ir para hoje"
-            className="min-h-[38px] min-w-[38px] rounded-xl bg-white border border-[#D6D6DC] text-[#FF7A1A] flex items-center justify-center hover:bg-[#FFF0E2]/40 transition cursor-pointer"
+            className="h-9 w-9 rounded-xl text-[#FF7A1A] flex items-center justify-center hover:bg-[#FFF0E2]/70 transition cursor-pointer"
           >
             <CalendarCheck className="w-5 h-5" />
           </button>
@@ -201,7 +204,7 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
             type="button"
             onClick={() => dateInputRef.current?.showPicker?.() || dateInputRef.current?.click()}
             title="Escolher data"
-            className="min-h-[38px] min-w-[38px] rounded-xl bg-white border border-[#D6D6DC] text-[#0F0F12] flex items-center justify-center hover:bg-gray-50 transition cursor-pointer relative"
+            className="h-9 w-9 rounded-xl text-[#0F0F12] flex items-center justify-center hover:bg-white transition cursor-pointer relative"
           >
             <CalendarIcon className="w-5 h-5" />
             <input

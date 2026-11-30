@@ -1,12 +1,14 @@
 import React from 'react';
-import { User, Pencil, Bell, BellRing, Cloud, LogOut, Shield } from 'lucide-react';
+import { Pencil, Bell, BellRing, Cloud, LogOut, Shield } from 'lucide-react';
 import { UserBusinessProfile, UserRole } from '../types/marqei';
 import { resolveBusinessLogoSrc } from '../utils/marqeiUtils';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface MobileHeaderProps {
   profile: UserBusinessProfile;
   subtitle: string;
   businessLogoBase64?: string;
+  notificationsEnabled?: boolean;
   currentRole: UserRole;
   canToggleRole: boolean;
   isAdmin?: boolean;
@@ -26,6 +28,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   profile,
   subtitle,
   businessLogoBase64,
+  notificationsEnabled = true,
   currentRole,
   canToggleRole,
   isAdmin = false,
@@ -44,14 +47,18 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   const businessLogoSrc = resolveBusinessLogoSrc(businessLogoBase64);
 
   return (
-    <header className="bg-white border-b border-[#D6D6DC]/80 px-4 py-3 sticky top-0 z-30">
+    <header className="bg-white border-b border-[#D6D6DC]/80 px-4 py-3 sticky top-0 z-30 pt-[max(0.75rem,env(safe-area-inset-top))]">
       <div className="flex items-center justify-between gap-2 max-w-4xl mx-auto">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onEditBusiness}
             title="Editar foto e nome do negócio"
-            className="w-11 h-11 rounded-full bg-[#FFF0E2] border border-[#FF7A1A]/25 flex items-center justify-center text-[#D95500] shrink-0 overflow-hidden cursor-pointer hover:ring-2 hover:ring-[#FF7A1A]/35 transition"
+            className={`w-11 h-11 shrink-0 overflow-hidden cursor-pointer transition flex items-center justify-center ${
+              businessLogoSrc
+                ? 'rounded-full bg-[#FFF0E2] border border-[#FF7A1A]/25 hover:ring-2 hover:ring-[#FF7A1A]/35'
+                : 'rounded-xl bg-white hover:opacity-85'
+            }`}
           >
             {businessLogoSrc ? (
               <img
@@ -60,12 +67,16 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
                 className="w-full h-full object-cover"
               />
             ) : (
-              <User className="w-5 h-5" />
+              <img
+                src="/icon-512x512.png"
+                alt="MARQEI"
+                className="w-10 h-10 object-contain"
+              />
             )}
           </button>
 
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <h1 className="font-bold text-[#0F0F12] text-base leading-tight truncate">
                 {profile.displayName || 'Meu Negócio'}
               </h1>
@@ -78,13 +89,15 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
                 <Pencil className="w-3.5 h-3.5" />
               </button>
             </div>
-            <p className="text-xs text-[#4A4A56] truncate max-w-[180px] sm:max-w-xs mt-0.5">
+            <p className="text-xs text-[#4A4A56] truncate max-w-[165px] sm:max-w-xs mt-0.5">
               {isOwner ? subtitle || 'Você está no seu painel de clientes' : 'Painel de Atendimento'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton />
+
           {isOwner && trialDaysRemaining !== null && trialDaysRemaining > 0 && onOpenPix && (
             <button
               type="button"
@@ -124,27 +137,31 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
           <button
             type="button"
             onClick={onOpenNotifications}
-            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
+            className="relative w-10 h-10 rounded-xl bg-[#FFF0E2]/70 hover:bg-[#FFF0E2] flex items-center justify-center text-[#FF7A1A] transition cursor-pointer"
             title="Configurar notificações"
           >
-            <Bell className="w-4 h-4" />
+            <Bell className="w-4 h-4 fill-[#FF7A1A]/20" />
+            {notificationsEnabled && (
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#0F7838] ring-2 ring-white" />
+            )}
           </button>
 
           {isAdmin && onOpenSyncModal && (
             <button
               type="button"
               onClick={onOpenSyncModal}
-              className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 border border-[#D6D6DC]/70 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
+              className="relative w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-gray-200 flex items-center justify-center text-[#0F0F12] transition cursor-pointer"
               title="Sincronização em Nuvem"
             >
               <Cloud className="w-4 h-4" />
+              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#0F7838] ring-2 ring-white" />
             </button>
           )}
 
           <button
             type="button"
             onClick={onLogout}
-            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-[#FDE8E8] border border-[#D6D6DC]/70 flex items-center justify-center text-[#4A4A56] hover:text-[#C62828] transition cursor-pointer"
+            className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-[#FDE8E8] flex items-center justify-center text-[#4A4A56] hover:text-[#C62828] transition cursor-pointer"
             title="Sair da Conta"
           >
             <LogOut className="w-4 h-4" />

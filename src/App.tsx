@@ -27,6 +27,7 @@ import { BookingLinkModal } from './components/BookingLinkModal';
 import { OnlineBookingRequestsModal } from './components/OnlineBookingRequestsModal';
 import { PixSubscriptionModal } from './components/PixSubscriptionModal';
 import { BusinessUpgradeModal } from './components/BusinessUpgradeModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 import {
   INITIAL_USER_PROFILE,
@@ -1099,6 +1100,7 @@ export default function App() {
         profile={profile}
         subtitle={settings.businessSubtitle}
         businessLogoBase64={settings.businessLogoBase64}
+        notificationsEnabled={settings.notificationsEnabled}
         currentRole={currentRole}
         canToggleRole={canToggleRole}
         isAdmin={isAdmin}
@@ -1498,6 +1500,8 @@ export default function App() {
           setIsPixModalOpen(true);
         }}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

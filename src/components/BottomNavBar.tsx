@@ -12,75 +12,93 @@ interface BottomNavBarProps {
 export const BottomNavBar: React.FC<BottomNavBarProps> = ({
   activeTab,
   onTabChange,
-  onOpenActions,
-  currentRole
+  onOpenActions
 }) => {
-  const isOwner = currentRole === 'dono';
-
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-gray-200/80 shadow-md">
+    <nav
+      aria-label="Navegação principal"
+      className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#D6D6DC]/80 shadow-[0_-2px_10px_rgba(15,15,18,0.04)] pb-[env(safe-area-inset-bottom)]"
+    >
       <div className="max-w-md mx-auto px-2 flex items-center justify-around h-16 relative">
         {/* 1. Início */}
         <button
+          type="button"
           onClick={() => onTabChange('inicio')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
-            activeTab === 'inicio' ? 'text-orange-500 font-semibold' : 'text-gray-500 hover:text-gray-800'
+            activeTab === 'inicio'
+              ? 'text-[#FF7A1A] font-bold'
+              : 'text-[#4A4A56] hover:text-[#0F0F12] font-medium'
           }`}
         >
-          <Home className={`w-5 h-5 ${activeTab === 'inicio' ? 'fill-orange-500 text-orange-500' : 'text-gray-600'}`} />
+          <Home
+            className={`w-5 h-5 ${
+              activeTab === 'inicio' ? 'fill-[#FF7A1A]/15 text-[#FF7A1A]' : 'text-[#4A4A56]'
+            }`}
+          />
           <span className="text-[11px] mt-1">Início</span>
         </button>
 
         {/* 2. Agenda */}
         <button
+          type="button"
           onClick={() => onTabChange('agenda')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
-            activeTab === 'agenda' ? 'text-orange-500 font-semibold' : 'text-gray-500 hover:text-gray-800'
+            activeTab === 'agenda'
+              ? 'text-[#FF7A1A] font-bold'
+              : 'text-[#4A4A56] hover:text-[#0F0F12] font-medium'
           }`}
         >
-          <Calendar className={`w-5 h-5 ${activeTab === 'agenda' ? 'text-orange-500' : 'text-gray-600'}`} />
+          <Calendar className={`w-5 h-5 ${activeTab === 'agenda' ? 'text-[#FF7A1A]' : 'text-[#4A4A56]'}`} />
           <span className="text-[11px] mt-1">Agenda</span>
         </button>
 
-        {/* 3. Ações (Central Orange Action Button) */}
+        {/* 3. Ações (Botão Central Laranja) */}
         <div className="flex flex-col items-center justify-center flex-1 h-full">
           <button
+            type="button"
             onClick={onOpenActions}
-            className="w-12 h-12 -mt-4 rounded-full bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white flex items-center justify-center shadow-md shadow-orange-500/30 transition transform active:scale-95 cursor-pointer"
+            className="w-12 h-12 -mt-4 rounded-full bg-[#FF7A1A] hover:bg-[#D95500] active:scale-95 text-white flex items-center justify-center shadow-md shadow-[#FF7A1A]/30 transition cursor-pointer"
             title="Ações Rápidas"
           >
-            <Plus className="w-6 h-6 stroke-[3]" />
+            <Plus className="w-6 h-6 stroke-[2.75]" />
           </button>
-          <span className="text-[11px] text-orange-500 font-medium mt-0.5">Ações</span>
+          <span className="text-[11px] text-[#FF7A1A] font-semibold mt-0.5">Ações</span>
         </div>
 
         {/* 4. Financeiro */}
         <button
+          type="button"
           onClick={() => onTabChange('financeiro')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
-            activeTab === 'financeiro' ? 'text-orange-500 font-semibold' : 'text-gray-500 hover:text-gray-800'
+            activeTab === 'financeiro'
+              ? 'text-[#FF7A1A] font-bold'
+              : 'text-[#4A4A56] hover:text-[#0F0F12] font-medium'
           }`}
         >
-          <DollarSign className={`w-5 h-5 ${activeTab === 'financeiro' ? 'text-orange-500 font-bold' : 'text-gray-600'}`} />
+          <DollarSign
+            className={`w-5 h-5 ${activeTab === 'financeiro' ? 'text-[#FF7A1A]' : 'text-[#4A4A56]'}`}
+          />
           <span className="text-[11px] mt-1">Financeiro</span>
         </button>
 
         {/* 5. Clientes */}
         <button
+          type="button"
           onClick={() => onTabChange('clientes')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
-            activeTab === 'clientes' ? 'text-orange-500 font-semibold' : 'text-gray-500 hover:text-gray-800'
+            activeTab === 'clientes'
+              ? 'text-[#FF7A1A] font-bold'
+              : 'text-[#4A4A56] hover:text-[#0F0F12] font-medium'
           }`}
         >
-          <Users className={`w-5 h-5 ${activeTab === 'clientes' ? 'fill-orange-500 text-orange-500' : 'text-gray-600'}`} />
+          <Users
+            className={`w-5 h-5 ${
+              activeTab === 'clientes' ? 'fill-[#FF7A1A]/15 text-[#FF7A1A]' : 'text-[#4A4A56]'
+            }`}
+          />
           <span className="text-[11px] mt-1">Clientes</span>
         </button>
       </div>
-
-      {/* Android Bottom Home Indicator Bar */}
-      <div className="pb-1">
-        <div className="w-32 h-1 bg-gray-900 rounded-full mx-auto"></div>
-      </div>
-    </div>
+    </nav>
   );
 };

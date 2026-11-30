@@ -124,7 +124,7 @@ export const ActionsModal: React.FC<ActionsModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg p-6 shadow-2xl border border-[#D6D6DC] max-h-[85vh] overflow-y-auto">
+      <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] shadow-2xl border border-[#D6D6DC] max-h-[85vh] overflow-y-auto">
         <div className="w-10 h-1.5 bg-gray-300 rounded-full mx-auto mb-4 sm:hidden" />
 
         <div className="flex items-center justify-between pb-3">
@@ -151,56 +151,73 @@ export const ActionsModal: React.FC<ActionsModalProps> = ({
                     onClose();
                     item.onClick();
                   }}
-                  className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
+                  className="p-3.5 rounded-2xl bg-white hover:bg-[#FFF0E2]/30 border-[1.5px] border-[#FFF0E2] hover:border-[#FF7A1A]/50 flex flex-col justify-between min-h-[100px] transition cursor-pointer text-left group"
                 >
                   <div className="flex justify-end w-full">
-                    <div className="w-9 h-9 rounded-xl bg-[#FFF0E2] text-[#D95500] flex items-center justify-center group-hover:scale-105 transition">
-                      <Icon className="w-5 h-5" />
+                    <div className="w-8 h-8 rounded-[9px] bg-[#FFF0E2] text-[#D95500] flex items-center justify-center group-hover:scale-105 transition">
+                      <Icon className="w-[17px] h-[17px]" />
                     </div>
                   </div>
-                  <span className="font-semibold text-[#0F0F12] text-xs">{item.label}</span>
+                  <span className="font-bold text-[#0F0F12] text-[13px] leading-snug">{item.label}</span>
                 </button>
               );
             })}
 
           {isOwner && (
             <>
-              {/* Row 5: Agendamento por Link & Solicitações Online */}
+              {/* Agendamento por Link */}
               <button
                 type="button"
                 onClick={() => handleBusinessAction('Agendamento por Link', onOpenBookingLink)}
-                className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
+                className={`p-3.5 rounded-2xl bg-white flex flex-col justify-between min-h-[100px] transition cursor-pointer text-left group border-[1.5px] ${
+                  !hasBusinessAccess
+                    ? 'border-[#BFDBFE] hover:bg-[#EFF6FF]/40'
+                    : 'border-[#FFF0E2] hover:border-[#FF7A1A]/50 hover:bg-[#FFF0E2]/30'
+                }`}
               >
                 <div className="flex items-start justify-between w-full gap-1">
                   {!hasBusinessAccess ? (
-                    <span className="text-[10px] font-extrabold text-blue-700 inline-flex items-center gap-0.5 uppercase">
-                      <Lock className="w-3 h-3" />
-                      Business
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#DBEAFE] text-[9px] font-extrabold text-[#1D4ED8] inline-flex items-center gap-0.5 uppercase">
+                      <Lock className="w-2.5 h-2.5" />
+                      BUSINESS
                     </span>
                   ) : onlineBookingEnabled ? (
                     <span className="text-[10px] font-bold text-[#0F7838] uppercase">Ativo</span>
                   ) : (
                     <span />
                   )}
-                  <div className="w-9 h-9 rounded-xl bg-[#FFF0E2] text-[#D95500] flex items-center justify-center group-hover:scale-105 transition shrink-0">
-                    <LinkIcon className="w-5 h-5" />
+                  <div
+                    className={`w-8 h-8 rounded-[9px] flex items-center justify-center group-hover:scale-105 transition shrink-0 ${
+                      !hasBusinessAccess
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'bg-[#FFF0E2] text-[#D95500]'
+                    }`}
+                  >
+                    <LinkIcon className="w-[17px] h-[17px]" />
                   </div>
                 </div>
-                <span className="font-semibold text-[#0F0F12] text-xs">Agendamento por Link</span>
+                <span className="font-bold text-[#0F0F12] text-[13px] leading-snug">
+                  Agendamento por Link
+                </span>
               </button>
 
+              {/* Solicitações Online */}
               <button
                 type="button"
                 onClick={() =>
                   handleBusinessAction('Solicitações Online', onOpenOnlineBookingRequests)
                 }
-                className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
+                className={`p-3.5 rounded-2xl bg-white flex flex-col justify-between min-h-[100px] transition cursor-pointer text-left group border-[1.5px] ${
+                  !hasBusinessAccess
+                    ? 'border-[#BFDBFE] hover:bg-[#EFF6FF]/40'
+                    : 'border-[#FFF0E2] hover:border-[#FF7A1A]/50 hover:bg-[#FFF0E2]/30'
+                }`}
               >
                 <div className="flex items-start justify-between w-full gap-1">
                   {!hasBusinessAccess ? (
-                    <span className="text-[10px] font-extrabold text-blue-700 inline-flex items-center gap-0.5 uppercase">
-                      <Lock className="w-3 h-3" />
-                      Business
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#DBEAFE] text-[9px] font-extrabold text-[#1D4ED8] inline-flex items-center gap-0.5 uppercase">
+                      <Lock className="w-2.5 h-2.5" />
+                      BUSINESS
                     </span>
                   ) : pendingOnlineRequestsCount > 0 ? (
                     <span className="text-[11px] font-extrabold text-[#D95500] tabular-nums">
@@ -209,49 +226,70 @@ export const ActionsModal: React.FC<ActionsModalProps> = ({
                   ) : (
                     <span />
                   )}
-                  <div className="w-9 h-9 rounded-xl bg-[#FFF0E2] text-[#D95500] flex items-center justify-center group-hover:scale-105 transition shrink-0">
-                    <BellRing className="w-5 h-5" />
+                  <div
+                    className={`w-8 h-8 rounded-[9px] flex items-center justify-center group-hover:scale-105 transition shrink-0 ${
+                      !hasBusinessAccess
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'bg-[#FFF0E2] text-[#D95500]'
+                    }`}
+                  >
+                    <BellRing className="w-[17px] h-[17px]" />
                   </div>
                 </div>
-                <span className="font-semibold text-[#0F0F12] text-xs">Solicitações Online</span>
+                <span className="font-bold text-[#0F0F12] text-[13px] leading-snug">
+                  Solicitações Online
+                </span>
               </button>
 
-              {/* Row 6: Equipe e Comissões & Assinatura Pix */}
+              {/* Equipe e Comissões */}
               <button
                 type="button"
                 onClick={() => handleBusinessAction('Equipe e Comissões', onOpenTeam)}
-                className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
+                className={`p-3.5 rounded-2xl bg-white flex flex-col justify-between min-h-[100px] transition cursor-pointer text-left group border-[1.5px] ${
+                  !hasBusinessAccess
+                    ? 'border-[#BFDBFE] hover:bg-[#EFF6FF]/40'
+                    : 'border-[#FFF0E2] hover:border-[#FF7A1A]/50 hover:bg-[#FFF0E2]/30'
+                }`}
               >
                 <div className="flex items-start justify-between w-full gap-1">
                   {!hasBusinessAccess ? (
-                    <span className="text-[10px] font-extrabold text-blue-700 inline-flex items-center gap-0.5 uppercase">
-                      <Lock className="w-3 h-3" />
-                      Business
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#DBEAFE] text-[9px] font-extrabold text-[#1D4ED8] inline-flex items-center gap-0.5 uppercase">
+                      <Lock className="w-2.5 h-2.5" />
+                      BUSINESS
                     </span>
                   ) : (
                     <span />
                   )}
-                  <div className="w-9 h-9 rounded-xl bg-[#FFF0E2] text-[#D95500] flex items-center justify-center group-hover:scale-105 transition shrink-0">
-                    <Users className="w-5 h-5" />
+                  <div
+                    className={`w-8 h-8 rounded-[9px] flex items-center justify-center group-hover:scale-105 transition shrink-0 ${
+                      !hasBusinessAccess
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                        : 'bg-[#FFF0E2] text-[#D95500]'
+                    }`}
+                  >
+                    <Users className="w-[17px] h-[17px]" />
                   </div>
                 </div>
-                <span className="font-semibold text-[#0F0F12] text-xs">Equipe e Comissões</span>
+                <span className="font-bold text-[#0F0F12] text-[13px] leading-snug">
+                  Equipe e Comissões
+                </span>
               </button>
 
+              {/* Assinatura Pix */}
               <button
                 type="button"
                 onClick={() => {
                   onClose();
                   onOpenPixSubscription?.();
                 }}
-                className="p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex flex-col justify-between h-[94px] transition cursor-pointer text-left group"
+                className="p-3.5 rounded-2xl bg-white hover:bg-[#FFF0E2]/30 border-[1.5px] border-[#FFF0E2] hover:border-[#FF7A1A]/50 flex flex-col justify-between min-h-[100px] transition cursor-pointer text-left group"
               >
                 <div className="flex justify-end w-full">
-                  <div className="w-9 h-9 rounded-xl bg-[#FFF0E2] text-[#FF7A1A] flex items-center justify-center group-hover:scale-105 transition">
-                    <Star className="w-5 h-5" />
+                  <div className="w-8 h-8 rounded-[9px] bg-[#FFF0E2] text-[#FF7A1A] flex items-center justify-center group-hover:scale-105 transition">
+                    <Star className="w-[17px] h-[17px]" />
                   </div>
                 </div>
-                <span className="font-semibold text-[#0F0F12] text-xs">Assinatura Pix</span>
+                <span className="font-bold text-[#0F0F12] text-[13px] leading-snug">Assinatura Pix</span>
               </button>
 
               {isAdmin && (
@@ -261,13 +299,13 @@ export const ActionsModal: React.FC<ActionsModalProps> = ({
                     onClose();
                     onOpenOwnerPanel();
                   }}
-                  className="col-span-2 p-4 rounded-2xl bg-white hover:bg-[#F6F6F8] border border-[#D6D6DC] flex items-center justify-between transition cursor-pointer text-left group"
+                  className="col-span-2 p-3.5 rounded-2xl bg-white hover:bg-amber-50/40 border-[1.5px] border-amber-200 flex items-center justify-between transition cursor-pointer text-left group"
                 >
-                  <span className="font-semibold text-[#0F0F12] text-xs">
+                  <span className="font-bold text-[#0F0F12] text-[13px]">
                     Painel Dono (Assinantes & Pix)
                   </span>
-                  <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center group-hover:scale-105 transition">
-                    <Shield className="w-5 h-5" />
+                  <div className="w-8 h-8 rounded-[9px] bg-amber-100 text-amber-800 flex items-center justify-center group-hover:scale-105 transition">
+                    <Shield className="w-[17px] h-[17px]" />
                   </div>
                 </button>
               )}
