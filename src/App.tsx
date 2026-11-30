@@ -1098,6 +1098,7 @@ export default function App() {
       <MobileHeader
         profile={profile}
         subtitle={settings.businessSubtitle}
+        businessLogoBase64={settings.businessLogoBase64}
         currentRole={currentRole}
         canToggleRole={canToggleRole}
         isAdmin={isAdmin}

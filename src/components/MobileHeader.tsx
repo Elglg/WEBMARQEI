@@ -1,10 +1,12 @@
 import React from 'react';
 import { User, Pencil, Bell, BellRing, Cloud, LogOut, Shield } from 'lucide-react';
 import { UserBusinessProfile, UserRole } from '../types/marqei';
+import { resolveBusinessLogoSrc } from '../utils/marqeiUtils';
 
 interface MobileHeaderProps {
   profile: UserBusinessProfile;
   subtitle: string;
+  businessLogoBase64?: string;
   currentRole: UserRole;
   canToggleRole: boolean;
   isAdmin?: boolean;
@@ -23,6 +25,7 @@ interface MobileHeaderProps {
 export const MobileHeader: React.FC<MobileHeaderProps> = ({
   profile,
   subtitle,
+  businessLogoBase64,
   currentRole,
   canToggleRole,
   isAdmin = false,
@@ -38,14 +41,28 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   onLogout
 }) => {
   const isOwner = currentRole === 'dono';
+  const businessLogoSrc = resolveBusinessLogoSrc(businessLogoBase64);
 
   return (
     <header className="bg-white border-b border-[#D6D6DC]/80 px-4 py-3 sticky top-0 z-30">
       <div className="flex items-center justify-between gap-2 max-w-4xl mx-auto">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-full bg-[#FFF0E2] flex items-center justify-center text-[#D95500] shrink-0">
-            <User className="w-5 h-5" />
-          </div>
+          <button
+            type="button"
+            onClick={onEditBusiness}
+            title="Editar foto e nome do negócio"
+            className="w-11 h-11 rounded-full bg-[#FFF0E2] border border-[#FF7A1A]/25 flex items-center justify-center text-[#D95500] shrink-0 overflow-hidden cursor-pointer hover:ring-2 hover:ring-[#FF7A1A]/35 transition"
+          >
+            {businessLogoSrc ? (
+              <img
+                src={businessLogoSrc}
+                alt={profile.displayName || 'Logo do negócio'}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <User className="w-5 h-5" />
+            )}
+          </button>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -56,7 +73,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
                 type="button"
                 onClick={onEditBusiness}
                 className="p-1 text-[#FF7A1A] hover:bg-[#FFF0E2] rounded-lg transition cursor-pointer shrink-0"
-                title="Editar nome do negócio"
+                title="Editar foto e nome do negócio"
               >
                 <Pencil className="w-3.5 h-3.5" />
               </button>

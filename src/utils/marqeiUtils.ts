@@ -775,3 +775,74 @@ export function generatePixPayload(
 
   return `${payload}${crc16Ccitt(payload)}`;
 }
+
+// ==================== BUSINESS LOGO / IMAGE UTILS (BusinessLogoUtils.kt) ====================
+export function resolveBusinessLogoSrc(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed;
+  }
+  return `data:image/jpeg;base64,${trimmed}`;
+}
+
+export async function compressImageFileToBase64(
+  file: File,
+  maxSize = 320,
+  quality = 0.8
+): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecione um arquivo de imagem válido (PNG, JPG ou WebP).');
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          throw new Error('Não foi possível ler as dimensões da imagem.');
+        }
+
+        const scale = Math.min(1, maxSize / Math.max(srcW, srcH));
+        const dstW = Math.max(1, Math.round(srcW * scale));
+        const dstH = Math.max(1, Math.round(srcH * scale));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = dstW;
+        canvas.height = dstH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Falha ao processar imagem no navegador.');
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, dstW, dstH);
+        ctx.drawImage(img, 0, 0, dstW, dstH);
+
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        const commaIdx = dataUrl.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        resolve(rawBase64);
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Não foi possível carregar a imagem selecionada.'));
+    };
+
+    img.src = objectUrl;
+  });
+}
+

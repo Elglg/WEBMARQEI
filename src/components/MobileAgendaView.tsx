@@ -106,27 +106,75 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
     [blockedTimes, selectedDate]
   );
 
-  const appointmentsByHour = useMemo(() => {
-    const map = new Map<string, Appointment[]>();
-    dayAppointments.forEach((app) => {
-      const h = (app.time || '09:00').split(':')[0].padStart(2, '0') + ':00';
-      const arr = map.get(h) || [];
-      arr.push(app);
-      map.set(h, arr);
-    });
-    return map;
-  }, [dayAppointments]);
+  const HOUR_HEIGHT = 64;
 
-  const blocksByHour = useMemo(() => {
-    const map = new Map<string, BlockedTime[]>();
-    dayBlocks.forEach((blk) => {
-      const h = (blk.startTime || '12:00').split(':')[0].padStart(2, '0') + ':00';
-      const arr = map.get(h) || [];
-      arr.push(blk);
-      map.set(h, arr);
+  // Layout de colunas para agendamentos sobrepostos (ex: dois profissionais no mesmo horário)
+  const positionedAppointments = useMemo(() => {
+    interface TimedItem {
+      app: Appointment;
+      startMin: number;
+      endMin: number;
+      durationMin: number;
+    }
+
+    const items: TimedItem[] = dayAppointments.map((app) => {
+      const startMin = parseTimeMinutes(app.time);
+      const durationMin = Math.max(15, Number(app.duration) || 30);
+      const visualDurationMin = Math.max(45, durationMin);
+      return {
+        app,
+        startMin,
+        endMin: startMin + visualDurationMin,
+        durationMin
+      };
     });
-    return map;
-  }, [dayBlocks]);
+
+    items.sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
+
+    const results: Array<TimedItem & { colIndex: number; colCount: number }> = [];
+    let cluster: TimedItem[] = [];
+    let clusterEnd = -1;
+
+    const flushCluster = (group: TimedItem[]) => {
+      if (group.length === 0) return;
+      const colEnds: number[] = [];
+      const assigned: Array<{ item: TimedItem; colIndex: number }> = [];
+
+      for (const item of group) {
+        let placedCol = colEnds.findIndex((end) => end <= item.startMin);
+        if (placedCol === -1) {
+          placedCol = colEnds.length;
+          colEnds.push(item.endMin);
+        } else {
+          colEnds[placedCol] = item.endMin;
+        }
+        assigned.push({ item, colIndex: placedCol });
+      }
+
+      const colCount = Math.max(1, colEnds.length);
+      for (const entry of assigned) {
+        results.push({
+          ...entry.item,
+          colIndex: entry.colIndex,
+          colCount
+        });
+      }
+    };
+
+    for (const item of items) {
+      if (cluster.length === 0 || item.startMin < clusterEnd) {
+        cluster.push(item);
+        clusterEnd = Math.max(clusterEnd, item.endMin);
+      } else {
+        flushCluster(cluster);
+        cluster = [item];
+        clusterEnd = item.endMin;
+      }
+    }
+    flushCluster(cluster);
+
+    return results;
+  }, [dayAppointments]);
 
   return (
     <div className="space-y-4 pb-24 relative">
@@ -255,141 +303,181 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
         </div>
       )}
 
-      {/* Hourly 24h Timeline Card */}
-      <div className="bg-white rounded-2xl border border-[#D6D6DC] divide-y divide-gray-100 overflow-hidden">
-        {hoursList.map((hourSlot) => {
-          const slotAppts = appointmentsByHour.get(hourSlot) || [];
-          const slotBlocks = blocksByHour.get(hourSlot) || [];
+      {/* Grade Proporcional 24h (idêntica ao AgendaScreen.kt do mobile) */}
+      <div className="bg-white rounded-2xl border border-[#D6D6DC] overflow-hidden flex">
+        {/* Coluna de Horários 00:00 - 23:00 */}
+        <div className="w-16 shrink-0 border-r border-gray-100 divide-y divide-gray-100">
+          {hoursList.map((hourSlot) => (
+            <button
+              key={hourSlot}
+              type="button"
+              onClick={() => onOpenNewAppointment(hourSlot)}
+              style={{ height: `${HOUR_HEIGHT}px` }}
+              className="w-full px-2 pt-2.5 text-xs font-semibold text-[#26262E] flex items-start justify-center hover:bg-[#FFF0E2]/40 transition cursor-pointer tabular-nums"
+              title={`Agendar às ${hourSlot}`}
+            >
+              {hourSlot}
+            </button>
+          ))}
+        </div>
 
-          return (
-            <div key={hourSlot} className="min-h-[64px] flex">
-              {/* Hora 00:00 - 23:00 */}
+        {/* Área da Timeline Proporcional */}
+        <div
+          className="flex-1 relative"
+          style={{ height: `${hoursList.length * HOUR_HEIGHT}px` }}
+        >
+          {/* Linhas e faixas clicáveis das 24 horas */}
+          <div className="absolute inset-0 divide-y divide-gray-100">
+            {hoursList.map((hourSlot) => (
               <button
+                key={hourSlot}
                 type="button"
                 onClick={() => onOpenNewAppointment(hourSlot)}
-                className="w-16 py-3 px-2 border-r border-gray-100 text-xs font-semibold text-[#26262E] text-center hover:bg-[#FFF0E2]/40 transition cursor-pointer shrink-0 tabular-nums"
-                title={`Agendar às ${hourSlot}`}
-              >
-                {hourSlot}
-              </button>
+                style={{ height: `${HOUR_HEIGHT}px` }}
+                className="w-full block text-left hover:bg-[#F6F6F8]/80 transition cursor-pointer"
+                aria-label={`Agendar às ${hourSlot}`}
+              />
+            ))}
+          </div>
 
-              {/* Conteúdo da faixa de hora */}
+          {/* Bloqueios de Horário proporcionais */}
+          {dayBlocks.map((blk) => {
+            const startMin = parseTimeMinutes(blk.startTime);
+            const endMin = Math.max(startMin + 20, parseTimeMinutes(blk.endTime));
+            const topPx = (startMin / 60) * HOUR_HEIGHT + 2;
+            const heightPx = Math.max(36, ((endMin - startMin) / 60) * HOUR_HEIGHT - 4);
+
+            return (
               <div
-                onClick={() => {
-                  if (slotAppts.length === 0 && slotBlocks.length === 0) {
-                    onOpenNewAppointment(hourSlot);
-                  }
+                key={blk.id}
+                style={{ top: `${topPx}px`, height: `${heightPx}px` }}
+                className="absolute left-1.5 right-1.5 z-10 rounded-xl bg-[#FFF0E2]/95 border border-dashed border-[#FF7A1A]/70 px-3 py-2 flex items-start justify-between gap-2 shadow-xs overflow-hidden"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-[#D95500] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-[#8A3400] truncate">
+                      Bloqueado: {blk.reason}
+                    </p>
+                    <p className="text-[11px] text-[#4A4A56] tabular-nums">
+                      {blk.startTime} - {blk.endTime}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteBlockedTime(blk.id);
+                  }}
+                  className="p-1.5 rounded-lg text-[#C62828] hover:bg-white transition cursor-pointer shrink-0"
+                  title="Remover bloqueio"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+
+          {/* Cartões de Agendamento proporcionais à duração */}
+          {positionedAppointments.map(({ app, startMin, durationMin, colIndex, colCount }) => {
+            const client = clientMap.get(app.clientId);
+            const displayName = resolveClientName(client, app.clientNameSnapshot, app.clientName);
+            const displayPhone = client?.phone || app.clientPhone || '';
+            const cleanWa = normalizePhoneForWhatsApp(displayPhone);
+            const isPaidOrDone = isFinalizedAppointment(app) || app.paymentStatus === 'pago';
+            const isPartial = !isPaidOrDone && app.paymentStatus === 'parcial';
+            const assignedProf = app.professionalId ? profMap.get(app.professionalId) : undefined;
+            const assignedProfName = assignedProf?.name || app.professionalNameSnapshot || '';
+
+            const topPx = (startMin / 60) * HOUR_HEIGHT + 2;
+            const rawHeightPx = (durationMin / 60) * HOUR_HEIGHT - 4;
+            const maxPossibleHeight = Math.max(42, hoursList.length * HOUR_HEIGHT - topPx - 2);
+            const heightPx = Math.min(maxPossibleHeight, Math.max(46, rawHeightPx));
+            const isCompact = heightPx < 58;
+
+            const leftStyle =
+              colCount === 1
+                ? '6px'
+                : `calc(${(colIndex / colCount) * 100}% + 4px)`;
+            const widthStyle =
+              colCount === 1
+                ? 'calc(100% - 12px)'
+                : `calc(${100 / colCount}% - 8px)`;
+
+            const statusLabel = isPaidOrDone
+              ? 'Pago'
+              : isPartial
+              ? 'Parcial'
+              : 'Pendente';
+
+            const waHref = cleanWa
+              ? `https://wa.me/${cleanWa}?text=${encodeURIComponent(
+                  `Olá ${displayName}! Passando para confirmar seu horário às ${app.time} para ${app.service}.`
+                )}`
+              : '';
+
+            return (
+              <div
+                key={app.id}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectAppointment(app);
                 }}
-                className={`flex-1 p-2 flex flex-col justify-center gap-1.5 ${
-                  slotAppts.length === 0 && slotBlocks.length === 0
-                    ? 'hover:bg-[#F6F6F8] cursor-pointer'
-                    : ''
+                style={{
+                  top: `${topPx}px`,
+                  height: `${heightPx}px`,
+                  left: leftStyle,
+                  width: widthStyle
+                }}
+                className={`absolute z-20 rounded-2xl px-3.5 ${
+                  isCompact ? 'py-1.5' : 'py-2.5'
+                } flex items-start justify-between gap-2 shadow-md transition cursor-pointer overflow-hidden ${
+                  isPaidOrDone
+                    ? 'bg-[#0F7838] hover:bg-[#0c652f] text-white'
+                    : 'bg-[#FF7A1A] hover:bg-[#eb6b0e] text-white'
                 }`}
               >
-                {slotBlocks.map((blk) => (
-                  <div
-                    key={blk.id}
-                    className="rounded-xl bg-[#FFF0E2] border border-[#FF7A1A]/40 px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Lock className="w-3.5 h-3.5 text-[#D95500] shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#8A3400] truncate">
-                          Bloqueado: {blk.reason}
-                        </p>
-                        <p className="text-[11px] text-[#4A4A56] tabular-nums">
-                          {blk.startTime} - {blk.endTime}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteBlockedTime(blk.id);
-                      }}
-                      className="p-1.5 rounded-lg text-[#C62828] hover:bg-white transition cursor-pointer shrink-0"
-                      title="Remover bloqueio"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {hasBusinessAccess && assignedProfName && (
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/80"
+                        style={{ backgroundColor: assignedProf?.colorHex || '#FFFFFF' }}
+                      />
+                    )}
+                    <p className="font-bold text-white text-xs sm:text-sm leading-snug truncate">
+                      {displayName} · {app.service}
+                    </p>
                   </div>
-                ))}
 
-                {slotAppts.map((app) => {
-                  const client = clientMap.get(app.clientId);
-                  const displayName = resolveClientName(client, app.clientNameSnapshot, app.clientName);
-                  const displayPhone = client?.phone || app.clientPhone || '';
-                  const cleanWa = normalizePhoneForWhatsApp(displayPhone);
-                  const isPaidOrDone = isFinalizedAppointment(app) || app.paymentStatus === 'pago';
-                  const assignedProf = app.professionalId ? profMap.get(app.professionalId) : undefined;
-                  const assignedProfName = assignedProf?.name || app.professionalNameSnapshot || '';
+                  <p className="text-[11px] sm:text-xs text-white/95 font-medium leading-snug truncate tabular-nums mt-0.5">
+                    {app.time} ({durationMin} min) · {formatMoney(app.value)} · {statusLabel}
+                  </p>
 
-                  const waHref = cleanWa
-                    ? `https://wa.me/${cleanWa}?text=${encodeURIComponent(
-                        `Olá ${displayName}! Passando para confirmar seu horário às ${app.time} para ${app.service}.`
-                      )}`
-                    : '';
+                  {!isCompact && hasBusinessAccess && assignedProfName && !selectedProfessionalId && (
+                    <p className="text-[10px] text-white/85 font-semibold truncate mt-1">
+                      Profissional: {assignedProfName}
+                    </p>
+                  )}
+                </div>
 
-                  return (
-                    <div
-                      key={app.id}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectAppointment(app);
-                      }}
-                      className={`rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 border transition cursor-pointer ${
-                        isPaidOrDone
-                          ? 'bg-[#E5F7EC] border-[#0F7838]/30 hover:bg-[#d6f2e1]'
-                          : 'bg-[#FFF0E2] border-[#FF7A1A]/40 hover:bg-[#ffe4cc]'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {hasBusinessAccess && assignedProfName && (
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: assignedProf?.colorHex || '#64748B' }}
-                            />
-                          )}
-                          <p className="font-bold text-[#0F0F12] text-xs truncate">
-                            {app.time} — {displayName}
-                          </p>
-                        </div>
-                        <p className="text-[11px] text-[#26262E] mt-0.5 truncate tabular-nums">
-                          {app.service} · {app.duration || 30} min · {formatMoney(app.value)}
-                          {hasBusinessAccess && assignedProfName ? ` · ${assignedProfName}` : ''}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span
-                          className={`text-[10px] font-bold uppercase ${
-                            isPaidOrDone ? 'text-[#0F7838]' : 'text-[#D95500]'
-                          }`}
-                        >
-                          {isPaidOrDone ? 'Pago' : app.paymentStatus === 'parcial' ? 'Parcial' : 'Agendado'}
-                        </span>
-                        {waHref && (
-                          <a
-                            href={waHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            className="p-1.5 text-[#0F7838] hover:bg-white rounded-lg transition"
-                            title="Confirmar via WhatsApp"
-                          >
-                            <MessageCircle className="w-4 h-4" />
-                          </a>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                {waHref && (
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white transition shrink-0"
+                    title="Confirmar via WhatsApp"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                  </a>
+                )}
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
 
       {/* FAB Laranja */}
