@@ -8,9 +8,10 @@ import {
   RefreshCw,
   LogOut,
   ShieldCheck,
-  Briefcase
+  Briefcase,
+  Users
 } from 'lucide-react';
-import { AppConfigPayment, SubscriptionData } from '../types/marqei';
+import { AppConfigPayment, StaffWorkspaceLink, SubscriptionData } from '../types/marqei';
 import {
   formatMoney,
   generatePixPayload,
@@ -22,6 +23,8 @@ interface BlockedAccessViewProps {
   subscription: SubscriptionData;
   appConfig: AppConfigPayment;
   userEmail: string;
+  staffWorkspaces?: StaffWorkspaceLink[];
+  onEnterStaffWorkspace?: (link: StaffWorkspaceLink) => void;
   onReportPayment: () => Promise<void>;
   onRefreshAccess: () => Promise<void> | void;
   onLogout: () => Promise<void>;
@@ -31,6 +34,8 @@ export const BlockedAccessView: React.FC<BlockedAccessViewProps> = ({
   subscription,
   appConfig,
   userEmail,
+  staffWorkspaces = [],
+  onEnterStaffWorkspace,
   onReportPayment,
   onRefreshAccess,
   onLogout
@@ -144,6 +149,30 @@ export const BlockedAccessView: React.FC<BlockedAccessViewProps> = ({
               : 'Seus 7 dias gratuitos de teste chegaram ao fim. Para continuar usando todos os recursos, ative seu plano via Pix.'}
           </p>
         </div>
+
+        {staffWorkspaces.length > 0 && onEnterStaffWorkspace && (
+          <div className="p-4 rounded-2xl bg-[#EFF6FF] border-[1.5px] border-[#93C5FD] space-y-2.5">
+            <div className="flex items-center gap-2">
+              <Users className="w-5 h-5 text-[#1D4ED8] shrink-0" />
+              <p className="text-sm font-bold text-[#1E3A8A]">Acesso liberado como Equipe!</p>
+            </div>
+            <p className="text-xs text-[#0F0F12] leading-relaxed">
+              Você está vinculado(a) a um salão no Plano Business. Entre no Modo Equipe gratuitamente:
+            </p>
+            <div className="space-y-2">
+              {staffWorkspaces.map((link) => (
+                <button
+                  key={link.docId}
+                  type="button"
+                  onClick={() => onEnterStaffWorkspace(link)}
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1e40af] text-white font-bold text-xs transition cursor-pointer"
+                >
+                  Entrar em {link.businessName || 'Salão'} ({link.professionalName})
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Seletor Individual vs Business */}
         <div className="grid grid-cols-2 gap-2.5">

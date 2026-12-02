@@ -128,6 +128,7 @@ export interface Professional {
   name: string;
   specialty: string;
   phone: string;
+  email?: string;
   colorHex: string;
   commissionPercent: number;
   active: boolean;
@@ -135,6 +136,19 @@ export interface Professional {
   createdAt: number;
   updatedAt: number;
   ownerUid?: string;
+}
+
+export interface StaffWorkspaceLink {
+  docId: string;
+  ownerUid: string;
+  professionalId: string;
+  professionalName: string;
+  businessName: string;
+  staffEmail: string;
+  colorHex: string;
+  commissionPercent: number;
+  active: boolean;
+  updatedAt: number;
 }
 
 export type OnlineBookingStatus = 'pendente' | 'aprovado' | 'recusado';

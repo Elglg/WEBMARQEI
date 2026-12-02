@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Bell, BellRing, Cloud, LogOut, Shield } from 'lucide-react';
+import { Pencil, Bell, BellRing, Cloud, LogOut, Shield, Users } from 'lucide-react';
 import { UserBusinessProfile, UserRole } from '../types/marqei';
 import { resolveBusinessLogoSrc } from '../utils/marqeiUtils';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -14,6 +14,8 @@ interface MobileHeaderProps {
   isAdmin?: boolean;
   trialDaysRemaining?: number | null;
   pendingOnlineRequestsCount?: number;
+  staffWorkspaceCount?: number;
+  onSwitchToStaffMode?: () => void;
   onEditBusiness: () => void;
   onOpenOwnerPanel: () => void;
   onOpenPix?: () => void;
@@ -34,6 +36,8 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   isAdmin = false,
   trialDaysRemaining = null,
   pendingOnlineRequestsCount = 0,
+  staffWorkspaceCount = 0,
+  onSwitchToStaffMode,
   onEditBusiness,
   onOpenOwnerPanel,
   onOpenPix,
@@ -120,6 +124,17 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
               <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#C62828] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
                 {pendingOnlineRequestsCount}
               </span>
+            </button>
+          )}
+
+          {staffWorkspaceCount > 0 && onSwitchToStaffMode && (
+            <button
+              type="button"
+              onClick={onSwitchToStaffMode}
+              className="w-10 h-10 rounded-xl bg-[#DBEAFE] hover:bg-[#bfdbfe] border border-[#93C5FD] flex items-center justify-center text-[#1D4ED8] transition cursor-pointer"
+              title="Entrar no Modo Equipe"
+            >
+              <Users className="w-4 h-4" />
             </button>
           )}
 

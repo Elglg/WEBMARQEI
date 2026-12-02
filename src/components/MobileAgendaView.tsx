@@ -39,6 +39,7 @@ interface MobileAgendaViewProps {
   onSelectProfessional?: (id: string | null) => void;
   pendingOnlineRequestsCount?: number;
   onOpenOnlineBookingRequests?: () => void;
+  isReadOnly?: boolean;
 }
 
 export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
@@ -56,7 +57,8 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
   selectedProfessionalId = null,
   onSelectProfessional,
   pendingOnlineRequestsCount = 0,
-  onOpenOnlineBookingRequests
+  onOpenOnlineBookingRequests,
+  isReadOnly = false
 }) => {
   const dateInputRef = useRef<HTMLInputElement>(null);
 
@@ -183,15 +185,17 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
       <div className="flex items-center justify-between px-1 gap-2">
         <h2 className="text-lg font-bold text-[#0F0F12]">Visualização Diária</h2>
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenBlockModal}
-            title="Bloquear horário"
-            className="h-9 px-2.5 rounded-xl bg-[#FFF0E2]/80 text-[#D95500] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#ffe3c8] transition cursor-pointer"
-          >
-            <Ban className="w-4 h-4" />
-            <span className="hidden sm:inline">Bloquear</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={onOpenBlockModal}
+              title="Bloquear horário"
+              className="h-9 px-2.5 rounded-xl bg-[#FFF0E2]/80 text-[#D95500] text-xs font-bold inline-flex items-center gap-1 hover:bg-[#ffe3c8] transition cursor-pointer"
+            >
+              <Ban className="w-4 h-4" />
+              <span className="hidden sm:inline">Bloquear</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onDateChange(getTodayIsoDate())}
@@ -249,7 +253,7 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
       </div>
 
       {/* Solicitações online pendentes */}
-      {hasBusinessAccess && pendingOnlineRequestsCount > 0 && onOpenOnlineBookingRequests && (
+      {!isReadOnly && hasBusinessAccess && pendingOnlineRequestsCount > 0 && onOpenOnlineBookingRequests && (
         <button
           type="button"
           onClick={onOpenOnlineBookingRequests}
@@ -269,7 +273,7 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
       )}
 
       {/* Filtro por Profissional (Plano Business) */}
-      {hasBusinessAccess && activeProfessionals.length > 0 && onSelectProfessional && (
+      {!isReadOnly && hasBusinessAccess && activeProfessionals.length > 0 && onSelectProfessional && (
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
           <button
             type="button"
@@ -314,10 +318,13 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
             <button
               key={hourSlot}
               type="button"
-              onClick={() => onOpenNewAppointment(hourSlot)}
+              disabled={isReadOnly}
+              onClick={() => !isReadOnly && onOpenNewAppointment(hourSlot)}
               style={{ height: `${HOUR_HEIGHT}px` }}
-              className="w-full px-2 pt-2.5 text-xs font-semibold text-[#26262E] flex items-start justify-center hover:bg-[#FFF0E2]/40 transition cursor-pointer tabular-nums"
-              title={`Agendar às ${hourSlot}`}
+              className={`w-full px-2 pt-2.5 text-xs font-semibold text-[#26262E] flex items-start justify-center transition tabular-nums ${
+                isReadOnly ? 'cursor-default' : 'hover:bg-[#FFF0E2]/40 cursor-pointer'
+              }`}
+              title={isReadOnly ? hourSlot : `Agendar às ${hourSlot}`}
             >
               {hourSlot}
             </button>
@@ -335,10 +342,13 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
               <button
                 key={hourSlot}
                 type="button"
-                onClick={() => onOpenNewAppointment(hourSlot)}
+                disabled={isReadOnly}
+                onClick={() => !isReadOnly && onOpenNewAppointment(hourSlot)}
                 style={{ height: `${HOUR_HEIGHT}px` }}
-                className="w-full block text-left hover:bg-[#F6F6F8]/80 transition cursor-pointer"
-                aria-label={`Agendar às ${hourSlot}`}
+                className={`w-full block text-left transition ${
+                  isReadOnly ? 'cursor-default' : 'hover:bg-[#F6F6F8]/80 cursor-pointer'
+                }`}
+                aria-label={`Horário ${hourSlot}`}
               />
             ))}
           </div>
@@ -367,17 +377,19 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteBlockedTime(blk.id);
-                  }}
-                  className="p-1.5 rounded-lg text-[#C62828] hover:bg-white transition cursor-pointer shrink-0"
-                  title="Remover bloqueio"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteBlockedTime(blk.id);
+                    }}
+                    className="p-1.5 rounded-lg text-[#C62828] hover:bg-white transition cursor-pointer shrink-0"
+                    title="Remover bloqueio"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -483,15 +495,17 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
         </div>
       </div>
 
-      {/* FAB Laranja */}
-      <button
-        type="button"
-        onClick={() => onOpenNewAppointment()}
-        className="fixed bottom-20 right-6 z-30 w-14 h-14 rounded-full bg-[#FF7A1A] hover:bg-[#D95500] text-white flex items-center justify-center shadow-lg transition transform active:scale-95 cursor-pointer"
-        title="Novo Agendamento"
-      >
-        <Plus className="w-7 h-7 stroke-[2.5]" />
-      </button>
+      {/* FAB Laranja (apenas modo dono) */}
+      {!isReadOnly && (
+        <button
+          type="button"
+          onClick={() => onOpenNewAppointment()}
+          className="fixed bottom-20 right-6 z-30 w-14 h-14 rounded-full bg-[#FF7A1A] hover:bg-[#D95500] text-white flex items-center justify-center shadow-lg transition transform active:scale-95 cursor-pointer"
+          title="Novo Agendamento"
+        >
+          <Plus className="w-7 h-7 stroke-[2.5]" />
+        </button>
+      )}
     </div>
   );
 };

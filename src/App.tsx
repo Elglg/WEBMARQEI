@@ -8,6 +8,8 @@ import { MobileClientsView } from './components/MobileClientsView';
 import { ServicesView } from './components/ServicesView';
 import { LoginView } from './components/LoginView';
 import { BlockedAccessView } from './components/BlockedAccessView';
+import { StaffModeView } from './components/StaffModeView';
+import { ErrorPopupToast } from './components/ErrorPopupToast';
 
 import { ActionsModal } from './components/ActionsModal';
 import { OwnerPanelModal } from './components/OwnerPanelModal';
@@ -47,6 +49,7 @@ import {
   Product,
   Professional,
   ServiceItem,
+  StaffWorkspaceLink,
   SubscriptionData,
   Transaction,
   UserRole,
@@ -66,6 +69,7 @@ import {
   getTodayIsoDate,
   hasBusinessAccess,
   isSubscriptionAccessAllowed,
+  isSubscriptionActive,
   isValidSlug,
   normalizePhoneForWhatsApp,
   resolveClientName
@@ -101,6 +105,18 @@ export default function App() {
   const [professionals, setProfessionals] = useState<Professional[]>([]);
   const [onlineBookingRequests, setOnlineBookingRequests] = useState<OnlineBookingRequest[]>([]);
   const [allSubscriptions, setAllSubscriptions] = useState<SubscriptionData[]>([]);
+
+  // Modo Equipe (Staff Mode)
+  const [staffWorkspaces, setStaffWorkspaces] = useState<StaffWorkspaceLink[]>([]);
+  const [activeStaffWorkspace, setActiveStaffWorkspace] = useState<StaffWorkspaceLink | null>(null);
+  const [staffAppointments, setStaffAppointments] = useState<Appointment[]>([]);
+  const [staffBlockedTimes, setStaffBlockedTimes] = useState<BlockedTime[]>([]);
+  const [staffSettings, setStaffSettings] = useState<Partial<BusinessSettings> | null>(null);
+  const [staffProfessional, setStaffProfessional] = useState<Professional | null>(null);
+  const [isStaffSyncing, setIsStaffSyncing] = useState<boolean>(false);
+  const [staffWorkspaceError, setStaffWorkspaceError] = useState<string | null>(null);
+  const [staffBannerNotice, setStaffBannerNotice] = useState<string>('');
+  const lastStaffSyncSigRef = useRef<string>('');
 
   const [selectedDate, setSelectedDate] = useState<string>(getTodayIsoDate());
   const [selectedAgendaProfId, setSelectedAgendaProfId] = useState<string | null>(null);
@@ -167,6 +183,13 @@ export default function App() {
           setCurrentUid(null);
           setIsEmailVerified(false);
           setIsSubscriptionLoaded(false);
+          setStaffWorkspaces([]);
+          setActiveStaffWorkspace(null);
+          setStaffAppointments([]);
+          setStaffBlockedTimes([]);
+          setStaffSettings(null);
+          setStaffProfessional(null);
+          setStaffWorkspaceError(null);
           setIsAuthenticated(false);
         }
         setIsAuthLoading(false);
@@ -290,6 +313,174 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [isFirebaseLive, currentUid, businessAccess, settings, services, appointments, blockedTimes, professionals]);
 
+  // ==================== MODO EQUIPE (STAFF MODE) LISTENERS ====================
+  useEffect(() => {
+    if (!isFirebaseLive || !isAuthenticated || !currentUid || !profile.email) {
+      setStaffWorkspaces([]);
+      setActiveStaffWorkspace(null);
+      return;
+    }
+
+    const unsubInvites = MarqeiService.subscribeToStaffInvites(profile.email, (links) => {
+      setStaffWorkspaces(links);
+      setActiveStaffWorkspace((prev) => {
+        if (!prev) return null;
+        const matched = links.find((l) => l.docId === prev.docId);
+        if (!matched) {
+          setStaffAppointments([]);
+          setStaffBlockedTimes([]);
+          setStaffSettings(null);
+          setStaffProfessional(null);
+          setStaffWorkspaceError(null);
+          setStaffBannerNotice('Seu acesso à equipe deste salão foi desativado ou removido.');
+          return null;
+        }
+        return matched;
+      });
+    });
+
+    return () => unsubInvites();
+  }, [isFirebaseLive, isAuthenticated, currentUid, profile.email]);
+
+  // Auto-entrada ou restauração de preferência do Modo Equipe (espelha MainViewModel.kt)
+  useEffect(() => {
+    if (!isAuthenticated || !currentUid || !isSubscriptionLoaded || staffWorkspaces.length === 0) {
+      return;
+    }
+    if (activeStaffWorkspace) return;
+
+    const prefKey = `marqei_staff_pref_${currentUid}`;
+    const savedPref = localStorage.getItem(prefKey);
+
+    if (savedPref === 'PERSONAL') {
+      return;
+    }
+
+    if (savedPref) {
+      const matched = staffWorkspaces.find((l) => l.docId === savedPref);
+      if (matched) {
+        setActiveStaffWorkspace(matched);
+      }
+      return;
+    }
+
+    const hasOwnData =
+      appointments.length > 0 ||
+      clients.length > 0 ||
+      services.length > 0 ||
+      transactions.length > 0 ||
+      professionals.length > 0;
+
+    if (
+      staffWorkspaces.length === 1 &&
+      !isSubscriptionActive(subscription) &&
+      !isAdmin &&
+      !hasOwnData
+    ) {
+      const timer = setTimeout(() => {
+        setActiveStaffWorkspace(staffWorkspaces[0]);
+      }, 350);
+      return () => clearTimeout(timer);
+    }
+  }, [
+    isAuthenticated,
+    currentUid,
+    isSubscriptionLoaded,
+    staffWorkspaces,
+    activeStaffWorkspace,
+    subscription,
+    isAdmin,
+    appointments.length,
+    clients.length,
+    services.length,
+    transactions.length,
+    professionals.length
+  ]);
+
+  // Sincronização em tempo real dos dados do salão para o profissional logado
+  useEffect(() => {
+    if (!isFirebaseLive || !isAuthenticated || !activeStaffWorkspace) {
+      return;
+    }
+
+    setStaffAppointments([]);
+    setStaffBlockedTimes([]);
+    setStaffSettings(null);
+    setStaffProfessional(null);
+    setStaffWorkspaceError(null);
+
+    const unsubWorkspace = MarqeiService.subscribeToStaffWorkspaceData(activeStaffWorkspace, {
+      onAppointments: setStaffAppointments,
+      onBlockedTimes: setStaffBlockedTimes,
+      onSettings: setStaffSettings,
+      onProfessional: (prof, deactivatedReason) => {
+        if (!prof && deactivatedReason) {
+          setActiveStaffWorkspace(null);
+          setStaffAppointments([]);
+          setStaffBlockedTimes([]);
+          setStaffSettings(null);
+          setStaffProfessional(null);
+          setStaffBannerNotice(deactivatedReason);
+        } else {
+          setStaffProfessional(prof);
+        }
+      },
+      onError: setStaffWorkspaceError,
+      onSyncState: setIsStaffSyncing
+    });
+
+    return () => unsubWorkspace();
+  }, [isFirebaseLive, isAuthenticated, activeStaffWorkspace]);
+
+  // Sincroniza acesso de equipe no Firestore sempre que plano Business, nome do salão ou profissionais mudarem
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || !isSubscriptionLoaded || activeStaffWorkspace) {
+      return;
+    }
+    const resolvedBizName = settings.businessName || profile.displayName || 'Meu Negócio';
+    const sig = JSON.stringify({
+      uid: currentUid,
+      biz: resolvedBizName,
+      access: businessAccess,
+      profs: professionals.map((p) => ({
+        id: p.id,
+        name: p.name,
+        email: (p.email || '').trim().toLowerCase(),
+        active: p.active,
+        pct: p.commissionPercent,
+        color: p.colorHex
+      }))
+    });
+    if (sig === lastStaffSyncSigRef.current) return;
+
+    const hasAnyStaffEmail = professionals.some((p) => Boolean((p.email || '').trim()));
+    if (!hasAnyStaffEmail && lastStaffSyncSigRef.current === '') {
+      lastStaffSyncSigRef.current = sig;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      lastStaffSyncSigRef.current = sig;
+      MarqeiService.syncAllStaffAccessForOwner(
+        currentUid,
+        professionals,
+        resolvedBizName,
+        businessAccess
+      );
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [
+    isFirebaseLive,
+    currentUid,
+    isSubscriptionLoaded,
+    activeStaffWorkspace,
+    businessAccess,
+    settings.businessName,
+    profile.displayName,
+    professionals
+  ]);
+
   const handleLoginSuccess = (
     userEmail: string,
     userUid: string,
@@ -341,11 +532,41 @@ export default function App() {
     setProfessionals([]);
     setOnlineBookingRequests([]);
     setAllSubscriptions([]);
+    setStaffWorkspaces([]);
+    setActiveStaffWorkspace(null);
+    setStaffAppointments([]);
+    setStaffBlockedTimes([]);
+    setStaffSettings(null);
+    setStaffProfessional(null);
+    setIsStaffSyncing(false);
+    setStaffWorkspaceError(null);
+    setStaffBannerNotice('');
+    lastStaffSyncSigRef.current = '';
     setSelectedAgendaProfId(null);
     setIsOwnerPanelOpen(false);
     setIsSyncModalOpen(false);
     setIsAuthenticated(false);
     setActiveTab('inicio');
+  };
+
+  const enterStaffWorkspace = (link: StaffWorkspaceLink) => {
+    if (currentUid) {
+      localStorage.setItem(`marqei_staff_pref_${currentUid}`, link.docId);
+    }
+    setStaffBannerNotice('');
+    setActiveStaffWorkspace(link);
+  };
+
+  const exitStaffWorkspaceToPersonal = () => {
+    if (currentUid) {
+      localStorage.setItem(`marqei_staff_pref_${currentUid}`, 'PERSONAL');
+    }
+    setActiveStaffWorkspace(null);
+    setStaffAppointments([]);
+    setStaffBlockedTimes([]);
+    setStaffSettings(null);
+    setStaffProfessional(null);
+    setStaffWorkspaceError(null);
   };
 
   const handleSaveApiKey = (key: string) => {
@@ -788,6 +1009,7 @@ export default function App() {
     name: string;
     specialty: string;
     phone: string;
+    email: string;
     colorHex: string;
     commissionPercent: number;
     active: boolean;
@@ -796,10 +1018,18 @@ export default function App() {
     if (!currentUid) return;
     const targetUid = currentUid;
     const existing = profData.id ? professionals.find((p) => p.id === profData.id) : undefined;
-    const saved = await MarqeiService.saveProfessional(targetUid, {
-      ...profData,
-      createdAt: existing?.createdAt
-    });
+    const saved = await MarqeiService.saveProfessional(
+      targetUid,
+      {
+        ...profData,
+        createdAt: existing?.createdAt
+      },
+      {
+        businessName: settings.businessName || profile.displayName || 'Meu Negócio',
+        hasBusinessAccess: businessAccess,
+        oldEmail: existing?.email
+      }
+    );
     setProfessionals((prev) => {
       const next = profData.id
         ? prev.map((p) => (p.id === saved.id ? saved : p))
@@ -813,11 +1043,12 @@ export default function App() {
   const handleDeleteProfessional = async (professionalId: string) => {
     if (!currentUid) return;
     const targetUid = currentUid;
+    const existing = professionals.find((p) => p.id === professionalId);
     setProfessionals((prev) => prev.filter((p) => p.id !== professionalId));
     if (selectedAgendaProfId === professionalId) {
       setSelectedAgendaProfId(null);
     }
-    await MarqeiService.deleteProfessional(targetUid, professionalId);
+    await MarqeiService.deleteProfessional(targetUid, professionalId, existing?.email);
   };
 
   const handleSaveOnlineBookingConfig = async (config: {
@@ -1074,16 +1305,46 @@ export default function App() {
     return <LoginView onLoginSuccess={handleLoginSuccess} />;
   }
 
+  if (activeStaffWorkspace) {
+    return (
+      <>
+        <StaffModeView
+          activeWorkspace={activeStaffWorkspace}
+          allWorkspaces={staffWorkspaces}
+          appointments={staffAppointments}
+          blockedTimes={staffBlockedTimes}
+          settings={staffSettings}
+          professional={staffProfessional}
+          userEmail={profile.email}
+          isSyncing={isStaffSyncing}
+          workspaceError={staffWorkspaceError}
+          onSelectWorkspace={enterStaffWorkspace}
+          onExitToPersonalAccount={exitStaffWorkspaceToPersonal}
+          onSignOut={handleLogout}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
   if (!isSubscriptionAccessAllowed(subscription, isAdmin)) {
     return (
-      <BlockedAccessView
-        subscription={subscription}
-        appConfig={appConfig}
-        userEmail={profile.email}
-        onReportPayment={handleReportPixPayment}
-        onRefreshAccess={handleRefreshAccess}
-        onLogout={handleLogout}
-      />
+      <>
+        <ErrorPopupToast
+          message={staffBannerNotice}
+          onClose={() => setStaffBannerNotice('')}
+        />
+        <BlockedAccessView
+          subscription={subscription}
+          appConfig={appConfig}
+          userEmail={profile.email}
+          staffWorkspaces={staffWorkspaces}
+          onEnterStaffWorkspace={enterStaffWorkspace}
+          onReportPayment={handleReportPixPayment}
+          onRefreshAccess={handleRefreshAccess}
+          onLogout={handleLogout}
+        />
+      </>
     );
   }
 
@@ -1096,6 +1357,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F6F6F8] text-[#0F0F12] flex flex-col selection:bg-[#FF7A1A] selection:text-white">
+      <ErrorPopupToast
+        message={staffBannerNotice}
+        onClose={() => setStaffBannerNotice('')}
+      />
       <MobileHeader
         profile={profile}
         subtitle={settings.businessSubtitle}
@@ -1106,6 +1371,10 @@ export default function App() {
         isAdmin={isAdmin}
         trialDaysRemaining={trialDaysRemaining}
         pendingOnlineRequestsCount={pendingOnlineRequestsCount}
+        staffWorkspaceCount={staffWorkspaces.length}
+        onSwitchToStaffMode={() => {
+          if (staffWorkspaces[0]) enterStaffWorkspace(staffWorkspaces[0]);
+        }}
         onEditBusiness={() => setIsEditBusinessOpen(true)}
         onOpenOwnerPanel={() => {
           if (isAdmin) setIsOwnerPanelOpen(true);

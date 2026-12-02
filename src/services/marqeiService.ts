@@ -22,6 +22,7 @@ import {
   Product,
   Professional,
   ServiceItem,
+  StaffWorkspaceLink,
   SubscriptionData,
   SyncTombstone,
   Transaction,
@@ -858,7 +859,7 @@ export class MarqeiService {
     await setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true });
   }
 
-  // ==================== PROFESSIONALS (EQUIPE) ====================
+  // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
   public static subscribeToProfessionals(
     userId: string,
     onData: (professionals: Professional[]) => void
@@ -878,6 +879,7 @@ export class MarqeiService {
             name: String(raw.name || ''),
             specialty: String(raw.specialty || ''),
             phone: String(raw.phone || ''),
+            email: String(raw.email || '').trim().toLowerCase(),
             colorHex: String(raw.colorHex || '#FF6B00'),
             commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
             active: raw.active !== undefined ? Boolean(raw.active) : true,
@@ -898,15 +900,22 @@ export class MarqeiService {
 
   public static async saveProfessional(
     userId: string,
-    profData: Omit<Professional, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+    profData: Omit<Professional, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number },
+    syncOptions?: {
+      businessName?: string;
+      hasBusinessAccess?: boolean;
+      oldEmail?: string;
+    }
   ): Promise<Professional> {
     const now = Date.now();
     const id = profData.id || this.generateUUID();
+    const cleanEmail = (profData.email || '').trim().toLowerCase();
     const record: Professional = {
       id,
       name: profData.name.trim(),
       specialty: (profData.specialty || '').trim(),
       phone: (profData.phone || '').trim(),
+      email: cleanEmail,
       colorHex: (profData.colorHex || '#FF6B00').trim() || '#FF6B00',
       commissionPercent: Math.min(100, Math.max(0, Number(profData.commissionPercent) || 0)),
       active: profData.active !== undefined ? Boolean(profData.active) : true,
@@ -922,13 +931,413 @@ export class MarqeiService {
     if (isConfigured && db) {
       await setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true });
       await this.clearTombstone(userId, id);
+      await this.syncStaffAccessForProfessional(
+        userId,
+        record,
+        syncOptions?.businessName || 'Meu Negócio',
+        Boolean(syncOptions?.hasBusinessAccess),
+        syncOptions?.oldEmail
+      );
     }
 
     return record;
   }
 
-  public static async deleteProfessional(userId: string, professionalId: string): Promise<void> {
-    return this.deleteEntity(userId, professionalId, 'professional', 'professionals');
+  public static async deleteProfessional(
+    userId: string,
+    professionalId: string,
+    knownEmail?: string
+  ): Promise<void> {
+    await this.deleteEntity(userId, professionalId, 'professional', 'professionals');
+    await this.cleanupStaffAccessForProfessional(userId, professionalId, knownEmail);
+  }
+
+  public static async syncStaffAccessForProfessional(
+    userId: string,
+    prof: Professional,
+    businessName: string,
+    hasBusinessAccess: boolean,
+    oldEmail?: string
+  ): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const accessDocId = `${userId}__${prof.id}`;
+    const cleanNewEmail = (prof.email || '').trim().toLowerCase();
+    const cleanOldEmail = (oldEmail || '').trim().toLowerCase();
+
+    try {
+      let remoteOldEmail = '';
+      try {
+        const existingSnap = await getDoc(doc(db, 'staff_access', accessDocId));
+        if (existingSnap.exists()) {
+          remoteOldEmail = String(existingSnap.data()?.staffEmail || '').trim().toLowerCase();
+        }
+      } catch {
+        // ignore read error
+      }
+
+      if (cleanOldEmail && cleanOldEmail !== cleanNewEmail) {
+        try {
+          await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanOldEmail));
+        } catch {
+          // ignore
+        }
+      }
+      if (remoteOldEmail && remoteOldEmail !== cleanNewEmail) {
+        try {
+          await deleteDoc(doc(db, 'users', userId, 'staff_members', remoteOldEmail));
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!cleanNewEmail) {
+        try {
+          await deleteDoc(doc(db, 'staff_access', accessDocId));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      const isLinkActive = Boolean(prof.active) && hasBusinessAccess;
+      const resolvedBiz = (businessName || 'Meu Negócio').trim().slice(0, 100) || 'Meu Negócio';
+      const now = Date.now();
+
+      await setDoc(doc(db, 'staff_access', accessDocId), {
+        ownerUid: userId,
+        professionalId: prof.id,
+        professionalName: (prof.name || 'Profissional').trim().slice(0, 100) || 'Profissional',
+        businessName: resolvedBiz,
+        staffEmail: cleanNewEmail.slice(0, 160),
+        colorHex: (prof.colorHex || '#FF6B00').trim().slice(0, 20) || '#FF6B00',
+        commissionPercent: Math.min(100, Math.max(0, Number(prof.commissionPercent) || 0)),
+        active: isLinkActive,
+        updatedAt: now
+      });
+
+      await setDoc(doc(db, 'users', userId, 'staff_members', cleanNewEmail), {
+        professionalId: prof.id,
+        staffEmail: cleanNewEmail.slice(0, 160),
+        active: isLinkActive,
+        updatedAt: now
+      });
+    } catch (e) {
+      console.warn('Erro ao sincronizar acesso da equipe:', e);
+    }
+  }
+
+  public static async syncAllStaffAccessForOwner(
+    userId: string,
+    professionals: Professional[],
+    businessName: string,
+    hasBusinessAccess: boolean
+  ): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    try {
+      const validEmails = new Set(
+        professionals
+          .map((p) => (p.email || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const validProfIdsWithEmail = new Set(
+        professionals
+          .filter((p) => Boolean((p.email || '').trim()))
+          .map((p) => p.id)
+      );
+
+      for (const prof of professionals) {
+        await this.syncStaffAccessForProfessional(userId, prof, businessName, hasBusinessAccess);
+      }
+
+      const existingMembers = await getDocs(collection(db, 'users', userId, 'staff_members'));
+      for (const d of existingMembers.docs) {
+        if (!validEmails.has(d.id)) {
+          try {
+            await deleteDoc(d.ref);
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const existingAccess = await getDocs(
+        query(collection(db, 'staff_access'), where('ownerUid', '==', userId))
+      );
+      for (const d of existingAccess.docs) {
+        const pid = String(d.data()?.professionalId || '');
+        if (!validProfIdsWithEmail.has(pid)) {
+          try {
+            await deleteDoc(d.ref);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Erro ao sincronizar lista de acessos da equipe:', e);
+    }
+  }
+
+  private static async cleanupStaffAccessForProfessional(
+    userId: string,
+    professionalId: string,
+    knownEmail?: string
+  ): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const accessDocId = `${userId}__${professionalId}`;
+    try {
+      let remoteEmail = '';
+      try {
+        const existingSnap = await getDoc(doc(db, 'staff_access', accessDocId));
+        if (existingSnap.exists()) {
+          remoteEmail = String(existingSnap.data()?.staffEmail || '').trim().toLowerCase();
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        await deleteDoc(doc(db, 'staff_access', accessDocId));
+      } catch {
+        // ignore
+      }
+      if (remoteEmail) {
+        try {
+          await deleteDoc(doc(db, 'users', userId, 'staff_members', remoteEmail));
+        } catch {
+          // ignore
+        }
+      }
+      const cleanKnown = (knownEmail || '').trim().toLowerCase();
+      if (cleanKnown && cleanKnown !== remoteEmail) {
+        try {
+          await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanKnown));
+        } catch {
+          // ignore
+        }
+      }
+    } catch (e) {
+      console.warn('Erro ao limpar acesso de profissional:', e);
+    }
+  }
+
+  public static subscribeToStaffInvites(
+    staffEmail: string,
+    onData: (links: StaffWorkspaceLink[]) => void
+  ) {
+    const normalized = (staffEmail || '').trim().toLowerCase();
+    if (!normalized) {
+      onData([]);
+      return () => {};
+    }
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return () => {};
+
+    try {
+      const q = query(collection(db, 'staff_access'), where('staffEmail', '==', normalized));
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const links: StaffWorkspaceLink[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const ownerUid = String(raw.ownerUid || '').trim();
+            const professionalId = String(raw.professionalId || '').trim();
+            const email = String(raw.staffEmail || '').trim().toLowerCase();
+            const active = Boolean(raw.active);
+            if (!ownerUid || !professionalId || !email || !active) return;
+            links.push({
+              docId: `${ownerUid}__${professionalId}`,
+              ownerUid,
+              professionalId,
+              professionalName: String(raw.professionalName || 'Profissional'),
+              businessName: String(raw.businessName || 'Salão Parceiro'),
+              staffEmail: email,
+              colorHex: String(raw.colorHex || '#FF6B00'),
+              commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
+              active,
+              updatedAt: Number(raw.updatedAt) || 0
+            });
+          });
+          links.sort((a, b) => {
+            const byBiz = a.businessName.localeCompare(b.businessName, 'pt-BR', { sensitivity: 'base' });
+            if (byBiz !== 0) return byBiz;
+            return a.professionalName.localeCompare(b.professionalName, 'pt-BR', { sensitivity: 'base' });
+          });
+          onData(links);
+        },
+        (err) => {
+          console.warn('Erro ao buscar acessos de equipe:', err);
+          onData([]);
+        }
+      );
+    } catch (e) {
+      console.warn('Erro ao escutar acessos de equipe:', e);
+      return () => {};
+    }
+  }
+
+  public static subscribeToStaffWorkspaceData(
+    link: StaffWorkspaceLink,
+    callbacks: {
+      onAppointments: (appointments: Appointment[]) => void;
+      onBlockedTimes: (blocks: BlockedTime[]) => void;
+      onSettings: (settings: Partial<BusinessSettings>) => void;
+      onProfessional: (prof: Professional | null, deactivatedReason?: string) => void;
+      onError?: (msg: string) => void;
+      onSyncState?: (syncing: boolean) => void;
+    }
+  ) {
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db || !link.ownerUid || !link.professionalId) {
+      callbacks.onError?.('Conexão indisponível no momento.');
+      return () => {};
+    }
+
+    callbacks.onSyncState?.(true);
+
+    const apptsQuery = query(
+      collection(db, 'users', link.ownerUid, 'appointments'),
+      where('professionalId', '==', link.professionalId)
+    );
+    const unsubAppts = onSnapshot(
+      apptsQuery,
+      (snapshot) => {
+        const list: Appointment[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = Number(raw.createdAt) || 0;
+          const updatedAt = Number(raw.updatedAt) || createdAt;
+          list.push({
+            id: docSnap.id,
+            clientId: String(raw.clientId || ''),
+            clientNameSnapshot: String(raw.clientNameSnapshot || raw.clientName || ''),
+            clientName: String(raw.clientNameSnapshot || raw.clientName || ''),
+            clientPhone: String(raw.clientPhone || ''),
+            service: String(raw.service || raw.serviceName || ''),
+            servicesJson: extractServicesJsonFromDoc(raw),
+            date: String(raw.date || ''),
+            time: String(raw.time || '09:00'),
+            duration: Number(raw.duration ?? raw.durationMinutes ?? 30) || 30,
+            value: Number(raw.value ?? raw.price ?? 0) || 0,
+            paidValue: Number(raw.paidValue ?? 0) || 0,
+            status: (raw.status as Appointment['status']) || 'agendado',
+            paymentStatus: (raw.paymentStatus as Appointment['paymentStatus']) || 'pendente',
+            notes: String(raw.notes || ''),
+            transId: '',
+            paidAt: Number(raw.paidAt || 0) || 0,
+            paymentMethod: raw.paymentMethod || undefined,
+            recurringFrom: raw.recurringFrom ? String(raw.recurringFrom) : '',
+            ownerUid: link.ownerUid,
+            createdAt,
+            updatedAt,
+            professionalId: raw.professionalId ? String(raw.professionalId) : null,
+            professionalNameSnapshot: String(raw.professionalNameSnapshot || ''),
+            commissionPercent:
+              raw.commissionPercent !== undefined && raw.commissionPercent !== null
+                ? Number(raw.commissionPercent)
+                : null
+          });
+        });
+        list.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+        callbacks.onAppointments(list);
+        callbacks.onSyncState?.(false);
+      },
+      (err) => {
+        console.warn('Erro ao carregar agenda da profissional:', err);
+        callbacks.onError?.('Sem permissão ou conexão instável ao carregar agenda.');
+        callbacks.onSyncState?.(false);
+      }
+    );
+
+    const unsubBlocks = onSnapshot(
+      collection(db, 'users', link.ownerUid, 'blocked_times'),
+      (snapshot) => {
+        const blocks: BlockedTime[] = [];
+        snapshot.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          blocks.push({
+            id: docSnap.id,
+            date: String(raw.date || ''),
+            startTime: String(raw.startTime || ''),
+            endTime: String(raw.endTime || ''),
+            reason: String(raw.reason || ''),
+            createdAt: Number(raw.createdAt) || 0,
+            updatedAt: Number(raw.updatedAt) || 0,
+            ownerUid: link.ownerUid
+          });
+        });
+        callbacks.onBlockedTimes(blocks);
+      },
+      (err) => {
+        console.warn('Erro ao carregar bloqueios do salão:', err);
+      }
+    );
+
+    const unsubSettings = onSnapshot(
+      doc(db, 'users', link.ownerUid, 'settings', '1'),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const raw = docSnap.data() as Record<string, any>;
+          callbacks.onSettings({
+            businessName: String(raw.businessName || raw.companyName || link.businessName || 'Salão'),
+            businessSubtitle: String(
+              raw.businessSubtitle || raw.subtitle || `Modo Equipe · ${link.professionalName}`
+            ),
+            businessLogoBase64: String(raw.businessLogoBase64 || '')
+          });
+        }
+      },
+      () => {
+        // ignore optional read issue
+      }
+    );
+
+    const unsubProf = onSnapshot(
+      doc(db, 'users', link.ownerUid, 'professionals', link.professionalId),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const raw = docSnap.data() as Record<string, any>;
+          const active = raw.active !== undefined ? Boolean(raw.active) : true;
+          if (!active) {
+            callbacks.onProfessional(null, 'Seu perfil foi desativado na equipe.');
+            return;
+          }
+          callbacks.onProfessional({
+            id: docSnap.id,
+            name: String(raw.name || link.professionalName),
+            specialty: String(raw.specialty || ''),
+            phone: String(raw.phone || ''),
+            email: String(raw.email || link.staffEmail).trim().toLowerCase(),
+            colorHex: String(raw.colorHex || link.colorHex),
+            commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent ?? link.commissionPercent) || 0)),
+            active,
+            availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+            createdAt: Number(raw.createdAt) || 0,
+            updatedAt: Number(raw.updatedAt) || 0,
+            ownerUid: link.ownerUid
+          });
+        }
+      },
+      () => {
+        // ignore optional read issue
+      }
+    );
+
+    return () => {
+      unsubAppts();
+      unsubBlocks();
+      unsubSettings();
+      unsubProf();
+    };
   }
 
   // ==================== PUBLIC BOOKING & ONLINE REQUESTS ====================

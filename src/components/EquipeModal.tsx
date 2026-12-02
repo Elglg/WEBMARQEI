@@ -9,7 +9,8 @@ import {
   Percent,
   Check,
   Trash2,
-  ArrowLeft
+  ArrowLeft,
+  AtSign
 } from 'lucide-react';
 import { Professional } from '../types/marqei';
 import { PROFESSIONAL_PALETTE_HEX } from '../utils/marqeiUtils';
@@ -24,6 +25,7 @@ interface EquipeModalProps {
     name: string;
     specialty: string;
     phone: string;
+    email: string;
     colorHex: string;
     commissionPercent: number;
     active: boolean;
@@ -31,6 +33,8 @@ interface EquipeModalProps {
   }) => Promise<void>;
   onDeleteProfessional: (id: string) => Promise<void>;
 }
+
+const EMAIL_REGEX = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 export const EquipeModal: React.FC<EquipeModalProps> = ({
   isOpen,
@@ -45,14 +49,17 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   const [name, setName] = useState('');
   const [specialty, setSpecialty] = useState('');
   const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
   const [colorHex, setColorHex] = useState(PROFESSIONAL_PALETTE_HEX[0]);
   const [commissionText, setCommissionText] = useState('0');
   const [active, setActive] = useState(true);
   const [availableOnline, setAvailableOnline] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [errorField, setErrorField] = useState<'name' | 'email' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const emailInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
@@ -66,11 +73,13 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setName('');
     setSpecialty('');
     setPhone('');
+    setEmail('');
     setColorHex(PROFESSIONAL_PALETTE_HEX[professionals.length % PROFESSIONAL_PALETTE_HEX.length]);
     setCommissionText('0');
     setActive(true);
     setAvailableOnline(true);
     setErrorMsg('');
+    setErrorField(null);
     setConfirmDeleteId(null);
     setIsFormOpen(true);
   };
@@ -80,6 +89,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setName(prof.name);
     setSpecialty(prof.specialty || '');
     setPhone(prof.phone || '');
+    setEmail((prof.email || '').trim().toLowerCase());
     setColorHex(prof.colorHex || PROFESSIONAL_PALETTE_HEX[0]);
     setCommissionText(
       prof.commissionPercent % 1 === 0
@@ -89,6 +99,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setActive(prof.active);
     setAvailableOnline(prof.availableOnline);
     setErrorMsg('');
+    setErrorField(null);
     setConfirmDeleteId(null);
     setIsFormOpen(true);
   };
@@ -98,18 +109,44 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     const trimmed = name.trim();
     if (!trimmed) {
       setErrorMsg('Informe o nome do profissional.');
+      setErrorField('name');
       nameInputRef.current?.focus();
       return;
     }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail && !EMAIL_REGEX.test(cleanEmail)) {
+      setErrorMsg('Informe um e-mail válido do Google.');
+      setErrorField('email');
+      emailInputRef.current?.focus();
+      return;
+    }
+
+    if (cleanEmail) {
+      const duplicate = professionals.find(
+        (p) =>
+          p.id !== editingProf?.id &&
+          (p.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (duplicate) {
+        setErrorMsg(`Este e-mail já está vinculado a ${duplicate.name}.`);
+        setErrorField('email');
+        emailInputRef.current?.focus();
+        return;
+      }
+    }
+
     const pct = Math.min(100, Math.max(0, parseFloat(commissionText.replace(',', '.')) || 0));
     setIsSaving(true);
     setErrorMsg('');
+    setErrorField(null);
     try {
       await onSaveProfessional({
         id: editingProf?.id,
         name: trimmed,
         specialty: specialty.trim(),
         phone: phone.trim(),
+        email: cleanEmail,
         colorHex,
         commissionPercent: pct,
         active,
@@ -124,7 +161,13 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
+      <ErrorPopupToast
+        message={errorMsg}
+        onClose={() => {
+          setErrorMsg('');
+          setErrorField(null);
+        }}
+      />
 
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] flex flex-col">
         <div className="sticky top-0 bg-white/95 backdrop-blur-xs z-10 px-6 pt-5 pb-3 border-b border-gray-100 flex items-center justify-between gap-2">
@@ -152,7 +195,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
               </h2>
               <p className="text-xs text-[#4A4A56] truncate">
                 {isFormOpen
-                  ? 'Cor na agenda, comissão e link público'
+                  ? 'Cor na agenda, comissão, e-mail e link público'
                   : `${professionals.filter((p) => p.active).length} ativo(s) · Plano Business`}
               </p>
             </div>
@@ -183,7 +226,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
           {!isFormOpen ? (
             <>
               <div className="p-3.5 rounded-2xl bg-[#F6F6F8] border border-[#D6D6DC]/70 text-xs text-[#4A4A56] leading-relaxed">
-                Cadastre cada profissional da sua equipe com cor na agenda, comissão padrão (%) e disponibilidade para agendamento pelo link.
+                Cadastre cada profissional da sua equipe com cor na agenda, comissão padrão (%) e o e-mail do Google para acesso individual ao Modo Equipe.
               </div>
 
               {sortedProfessionals.length === 0 ? (
@@ -208,6 +251,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                 <div className="space-y-2.5">
                   {sortedProfessionals.map((prof) => {
                     const color = prof.colorHex || '#FF6B00';
+                    const cleanEmail = (prof.email || '').trim();
                     return (
                       <div
                         key={prof.id}
@@ -257,6 +301,12 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                               </span>
                             )}
                           </div>
+                          {cleanEmail && (
+                            <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#DBEAFE] text-[#1D4ED8] text-[10.5px] font-semibold max-w-full">
+                              <AtSign className="w-3 h-3 shrink-0" />
+                              <span className="truncate">Login: {cleanEmail}</span>
+                            </div>
+                          )}
                         </div>
 
                         <Pencil className="w-4 h-4 text-[#4A4A56] shrink-0" />
@@ -280,7 +330,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
               <div>
                 <label
                   className={`block text-xs font-semibold mb-1 ${
-                    errorMsg ? 'text-[#C62828]' : 'text-[#26262E]'
+                    errorField === 'name' ? 'text-[#C62828]' : 'text-[#26262E]'
                   }`}
                 >
                   Nome do profissional *
@@ -292,11 +342,14 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                   value={name}
                   onChange={(e) => {
                     setName(e.target.value);
-                    if (errorMsg) setErrorMsg('');
+                    if (errorField === 'name') {
+                      setErrorMsg('');
+                      setErrorField(null);
+                    }
                   }}
                   placeholder="Ex: Ana Paula, Juliana..."
                   className={`w-full bg-white rounded-xl px-3.5 py-2.5 text-sm text-[#0F0F12] focus:outline-none ${
-                    errorMsg
+                    errorField === 'name'
                       ? 'border-2 border-[#C62828]'
                       : 'border border-[#D6D6DC] focus:border-[#FF7A1A]'
                   }`}
@@ -328,6 +381,37 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                     className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3.5 py-2.5 text-xs text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A] tabular-nums"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label
+                  className={`block text-xs font-semibold mb-1 ${
+                    errorField === 'email' ? 'text-[#C62828]' : 'text-[#26262E]'
+                  }`}
+                >
+                  E-mail do Google (Login no Modo Equipe)
+                </label>
+                <input
+                  ref={emailInputRef}
+                  type="email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value.replace(/\s+/g, '').slice(0, 120));
+                    if (errorField === 'email') {
+                      setErrorMsg('');
+                      setErrorField(null);
+                    }
+                  }}
+                  placeholder="Ex: camila@gmail.com"
+                  className={`w-full bg-white rounded-xl px-3.5 py-2.5 text-xs text-[#0F0F12] focus:outline-none ${
+                    errorField === 'email'
+                      ? 'border-2 border-[#C62828]'
+                      : 'border border-[#D6D6DC] focus:border-[#FF7A1A]'
+                  }`}
+                />
+                <p className="text-[11px] text-[#4A4A56] mt-1 leading-relaxed">
+                  Opcional: permite que a profissional entre pelo próprio celular ou navegador vendo apenas a própria agenda e comissões.
+                </p>
               </div>
 
               <div>
