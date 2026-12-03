@@ -41,6 +41,7 @@ interface BookingLinkModalProps {
     baseUrl: string;
   }) => Promise<void>;
   onRotateSlug: (newSlug: string) => Promise<void>;
+  onLinkShared?: () => void;
 }
 
 const WEEK_DAYS = [
@@ -61,7 +62,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   pendingRequestsCount,
   onOpenRequests,
   onSaveConfig,
-  onRotateSlug
+  onRotateSlug,
+  onLinkShared
 }) => {
   const [enabled, setEnabled] = useState(false);
   const [slugText, setSlugText] = useState('');
@@ -112,6 +114,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     if (!shareableUrl) return;
     navigator.clipboard.writeText(shareableUrl);
     setCopied(true);
+    onLinkShared?.();
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -275,6 +278,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
                   href={shareableUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() => onLinkShared?.()}
                   className="py-2.5 px-3 rounded-xl bg-white hover:bg-gray-50 border border-[#D6D6DC] text-[#0F0F12] font-bold text-xs flex items-center justify-center gap-1.5 transition"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />

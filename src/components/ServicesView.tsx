@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Scissors, Plus, ArrowLeft, Trash2, Award, X } from 'lucide-react';
+import { Scissors, Plus, ArrowLeft, Trash2, Award } from 'lucide-react';
 import { ServiceItem } from '../types/marqei';
 import { formatMoney } from '../utils/marqeiUtils';
+import { ServiceModal } from './ServiceModal';
 
 interface ServicesViewProps {
   services: ServiceItem[];
@@ -20,43 +21,15 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingService, setEditingService] = useState<ServiceItem | null>(null);
-  const [name, setName] = useState('');
-  const [price, setPrice] = useState('');
-  const [duration, setDuration] = useState('40');
-  const [isSaving, setIsSaving] = useState(false);
 
   const openCreate = () => {
     setEditingService(null);
-    setName('');
-    setPrice('');
-    setDuration('40');
     setIsModalOpen(true);
   };
 
   const openEdit = (srv: ServiceItem) => {
     setEditingService(srv);
-    setName(srv.name);
-    setPrice(String(srv.price));
-    setDuration(String(srv.durationMinutes || srv.duration || 30));
     setIsModalOpen(true);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    setIsSaving(true);
-    try {
-      await onSaveService({
-        id: editingService?.id,
-        name: name.trim(),
-        price: Math.max(0, parseFloat(price.replace(',', '.')) || 0),
-        durationMinutes: Math.max(5, parseInt(duration, 10) || 30)
-      });
-      setIsModalOpen(false);
-      setEditingService(null);
-    } finally {
-      setIsSaving(false);
-    }
   };
 
   return (
@@ -147,80 +120,15 @@ export const ServicesView: React.FC<ServicesViewProps> = ({
         )}
       </div>
 
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#D6D6DC]">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-              <h3 className="text-base font-bold text-[#0F0F12]">
-                {editingService ? 'Editar Serviço' : 'Novo Serviço'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                className="min-h-[36px] min-w-[36px] rounded-full text-gray-400 hover:bg-gray-100 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="mt-4 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-[#26262E] mb-1">Nome do Serviço</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: Blindagem de Unhas"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full bg-[#F6F6F8] border border-[#D6D6DC] text-[#0F0F12] rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-[#FF7A1A]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#26262E] mb-1">Valor (R$)</label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="50,00"
-                    value={price}
-                    onChange={(e) => setPrice(e.target.value)}
-                    className="w-full bg-[#F6F6F8] border border-[#D6D6DC] text-[#0F7838] font-bold rounded-xl px-3 py-2.5 text-sm tabular-nums focus:outline-none focus:border-[#FF7A1A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[#26262E] mb-1">Duração (min)</label>
-                  <input
-                    type="number"
-                    min="5"
-                    step="5"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    className="w-full bg-[#F6F6F8] border border-[#D6D6DC] text-[#0F0F12] rounded-xl px-3 py-2.5 text-sm tabular-nums focus:outline-none focus:border-[#FF7A1A]"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 text-xs font-semibold text-[#4A4A56] hover:bg-gray-100 rounded-xl cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSaving}
-                  className="px-5 py-2.5 text-xs font-bold text-white bg-[#FF7A1A] hover:bg-[#D95500] rounded-xl cursor-pointer disabled:opacity-50"
-                >
-                  {isSaving ? 'Salvando...' : 'Salvar Serviço'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <ServiceModal
+        isOpen={isModalOpen}
+        editingService={editingService}
+        onClose={() => {
+          setIsModalOpen(false);
+          setEditingService(null);
+        }}
+        onSaveService={onSaveService}
+      />
     </div>
   );
 };

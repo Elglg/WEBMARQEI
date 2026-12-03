@@ -195,6 +195,9 @@ export interface ProfessionalCommissionSummary {
   salonNet: number;
 }
 
+export type OnboardingStatus = 'not_started' | 'in_progress' | 'deferred' | 'completed';
+export type TourStatus = 'not_started' | 'in_progress' | 'skipped' | 'completed';
+
 export interface BusinessSettings {
   id?: number;
   businessName: string;
@@ -220,6 +223,14 @@ export interface BusinessSettings {
   bookingMinAdvanceHours: number;
   bookingMaxDaysAhead: number;
   bookingBaseUrl: string;
+  // Onboarding inteligente, checklist e tour interativo
+  onboardingWelcomeSeen: boolean;
+  onboardingStatus: OnboardingStatus;
+  onboardingStep: number;
+  bookingLinkShared: boolean;
+  tourStatus: TourStatus;
+  tourStepIndex: number;
+  checklistDismissed: boolean;
 }
 
 export type SubscriptionPlanType =

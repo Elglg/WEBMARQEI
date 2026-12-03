@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Bell, BellRing, Cloud, LogOut, Shield, Users } from 'lucide-react';
+import { Pencil, Bell, BellRing, Cloud, LogOut, Shield, Users, HelpCircle } from 'lucide-react';
 import { UserBusinessProfile, UserRole } from '../types/marqei';
 import { resolveBusinessLogoSrc } from '../utils/marqeiUtils';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -20,6 +20,7 @@ interface MobileHeaderProps {
   onOpenOwnerPanel: () => void;
   onOpenPix?: () => void;
   onOpenOnlineRequests?: () => void;
+  onOpenHelpCenter?: () => void;
   onOpenNotifications: () => void;
   onOpenSyncModal?: () => void;
   onToggleRole: () => void;
@@ -42,6 +43,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   onOpenOwnerPanel,
   onOpenPix,
   onOpenOnlineRequests,
+  onOpenHelpCenter,
   onOpenNotifications,
   onOpenSyncModal,
   onToggleRole,
@@ -79,7 +81,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
             )}
           </button>
 
-          <div className="min-w-0">
+          <div className="min-w-0" data-tour-id="TOPBAR_SERVICES_OR_BUSINESS">
             <div className="flex items-center gap-1">
               <h1 className="font-bold text-[#0F0F12] text-base leading-tight truncate">
                 {profile.displayName || 'Meu Negócio'}
@@ -146,6 +148,18 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
               title="Painel do Dono (Admin)"
             >
               <Shield className="w-4 h-4" />
+            </button>
+          )}
+
+          {isOwner && onOpenHelpCenter && (
+            <button
+              type="button"
+              onClick={onOpenHelpCenter}
+              data-tour-id="TOPBAR_HELP"
+              className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-[#ECECF1] flex items-center justify-center text-[#D95500] transition cursor-pointer"
+              title="Central de Ajuda e Guia"
+            >
+              <HelpCircle className="w-4 h-4" />
             </button>
           )}
 

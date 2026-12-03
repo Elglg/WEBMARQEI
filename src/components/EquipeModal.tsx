@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Users,
@@ -20,6 +20,8 @@ interface EquipeModalProps {
   isOpen: boolean;
   onClose: () => void;
   professionals: Professional[];
+  initialFormMode?: 'list' | 'create' | 'edit';
+  initialProfessional?: Professional | null;
   onSaveProfessional: (data: {
     id?: string;
     name: string;
@@ -40,6 +42,8 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   isOpen,
   onClose,
   professionals,
+  initialFormMode = 'list',
+  initialProfessional = null,
   onSaveProfessional,
   onDeleteProfessional
 }) => {
@@ -60,6 +64,49 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialFormMode === 'create') {
+      setEditingProf(null);
+      setName('');
+      setSpecialty('');
+      setPhone('');
+      setEmail('');
+      setColorHex(PROFESSIONAL_PALETTE_HEX[professionals.length % PROFESSIONAL_PALETTE_HEX.length]);
+      setCommissionText('0');
+      setActive(true);
+      setAvailableOnline(true);
+      setErrorMsg('');
+      setErrorField(null);
+      setConfirmDeleteId(null);
+      setIsFormOpen(true);
+    } else if (initialFormMode === 'edit' && initialProfessional) {
+      setEditingProf(initialProfessional);
+      setName(initialProfessional.name);
+      setSpecialty(initialProfessional.specialty || '');
+      setPhone(initialProfessional.phone || '');
+      setEmail((initialProfessional.email || '').trim().toLowerCase());
+      setColorHex(initialProfessional.colorHex || PROFESSIONAL_PALETTE_HEX[0]);
+      setCommissionText(
+        initialProfessional.commissionPercent % 1 === 0
+          ? String(initialProfessional.commissionPercent)
+          : initialProfessional.commissionPercent.toFixed(1)
+      );
+      setActive(initialProfessional.active);
+      setAvailableOnline(initialProfessional.availableOnline);
+      setErrorMsg('');
+      setErrorField(null);
+      setConfirmDeleteId(null);
+      setIsFormOpen(true);
+    } else {
+      setIsFormOpen(false);
+      setEditingProf(null);
+      setErrorMsg('');
+      setErrorField(null);
+      setConfirmDeleteId(null);
+    }
+  }, [isOpen, initialFormMode, initialProfessional]);
 
   if (!isOpen) return null;
 

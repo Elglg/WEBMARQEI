@@ -39,7 +39,14 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   bookingSlotStepMinutes: 30,
   bookingMinAdvanceHours: 2,
   bookingMaxDaysAhead: 30,
-  bookingBaseUrl: ''
+  bookingBaseUrl: '',
+  onboardingWelcomeSeen: false,
+  onboardingStatus: 'not_started',
+  onboardingStep: 0,
+  bookingLinkShared: false,
+  tourStatus: 'not_started',
+  tourStepIndex: 0,
+  checklistDismissed: false
 };
 
 export const INITIAL_APP_CONFIG: AppConfigPayment = {

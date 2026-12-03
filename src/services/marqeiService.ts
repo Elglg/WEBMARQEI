@@ -783,15 +783,37 @@ export class MarqeiService {
   // ==================== SETTINGS (Mobile usa /settings/1) ====================
   public static subscribeToSettings(
     userId: string,
-    onData: (settings: BusinessSettings) => void
+    onData: (settings: BusinessSettings) => void,
+    onInitialLoaded?: () => void
   ) {
     const { db, isConfigured } = this.getDb();
-    if (!isConfigured || !db) return () => {};
+    if (!isConfigured || !db) {
+      onInitialLoaded?.();
+      return () => {};
+    }
 
     try {
       let hasPrimary = false;
+      let resolvedPrimary = false;
+      let resolvedLegacy = false;
+      const notifyLoaded = () => {
+        if (resolvedPrimary && resolvedLegacy) {
+          onInitialLoaded?.();
+        }
+      };
+
       const doc1 = doc(db, 'users', userId, 'settings', '1');
       const docLegacy = doc(db, 'users', userId, 'settings', 'business');
+
+      const normalizeOnboardingStatus = (val: unknown): BusinessSettings['onboardingStatus'] => {
+        if (val === 'in_progress' || val === 'deferred' || val === 'completed') return val;
+        return 'not_started';
+      };
+
+      const normalizeTourStatus = (val: unknown): BusinessSettings['tourStatus'] => {
+        if (val === 'in_progress' || val === 'skipped' || val === 'completed') return val;
+        return 'not_started';
+      };
 
       const mapSettings = (raw: Record<string, any>): BusinessSettings => ({
         id: 1,
@@ -816,21 +838,50 @@ export class MarqeiService {
         bookingSlotStepMinutes: Math.min(120, Math.max(15, Number(raw.bookingSlotStepMinutes ?? 30) || 30)),
         bookingMinAdvanceHours: Math.min(168, Math.max(0, Number(raw.bookingMinAdvanceHours ?? 2) || 2)),
         bookingMaxDaysAhead: Math.min(90, Math.max(1, Number(raw.bookingMaxDaysAhead ?? 30) || 30)),
-        bookingBaseUrl: String(raw.bookingBaseUrl || '')
+        bookingBaseUrl: String(raw.bookingBaseUrl || ''),
+        onboardingWelcomeSeen: Boolean(raw.onboardingWelcomeSeen),
+        onboardingStatus: normalizeOnboardingStatus(raw.onboardingStatus),
+        onboardingStep: Math.max(0, Number(raw.onboardingStep ?? 0) || 0),
+        bookingLinkShared: Boolean(raw.bookingLinkShared),
+        tourStatus: normalizeTourStatus(raw.tourStatus),
+        tourStepIndex: Math.max(0, Number(raw.tourStepIndex ?? 0) || 0),
+        checklistDismissed: Boolean(raw.checklistDismissed)
       });
 
-      const unsub1 = onSnapshot(doc1, (snap) => {
-        if (snap.exists()) {
-          hasPrimary = true;
-          onData(mapSettings(snap.data() as Record<string, any>));
+      const unsub1 = onSnapshot(
+        doc1,
+        (snap) => {
+          resolvedPrimary = true;
+          if (snap.exists()) {
+            hasPrimary = true;
+            onData(mapSettings(snap.data() as Record<string, any>));
+            onInitialLoaded?.();
+          } else {
+            notifyLoaded();
+          }
+        },
+        () => {
+          resolvedPrimary = true;
+          notifyLoaded();
         }
-      });
+      );
 
-      const unsubLegacy = onSnapshot(docLegacy, (snap) => {
-        if (!hasPrimary && snap.exists()) {
-          onData(mapSettings(snap.data() as Record<string, any>));
+      const unsubLegacy = onSnapshot(
+        docLegacy,
+        (snap) => {
+          resolvedLegacy = true;
+          if (!hasPrimary && snap.exists()) {
+            onData(mapSettings(snap.data() as Record<string, any>));
+            onInitialLoaded?.();
+          } else {
+            notifyLoaded();
+          }
+        },
+        () => {
+          resolvedLegacy = true;
+          notifyLoaded();
         }
-      });
+      );
 
       return () => {
         unsub1();
@@ -838,13 +889,15 @@ export class MarqeiService {
       };
     } catch (e) {
       console.warn('Erro ao escutar configurações:', e);
+      onInitialLoaded?.();
       return () => {};
     }
   }
 
   public static async updateSettings(
     userId: string,
-    settings: BusinessSettings
+    settings: BusinessSettings,
+    hasBusinessAccess?: boolean
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
@@ -852,6 +905,8 @@ export class MarqeiService {
 
     const payload = {
       ...settings,
+      onlineBookingEnabled:
+        hasBusinessAccess === false ? false : Boolean(settings.onlineBookingEnabled),
       id: 1,
       ownerUid: userId,
       updatedAt: Date.now()
@@ -1131,15 +1186,20 @@ export class MarqeiService {
 
   public static subscribeToStaffInvites(
     staffEmail: string,
-    onData: (links: StaffWorkspaceLink[]) => void
+    onData: (links: StaffWorkspaceLink[]) => void,
+    onInitialLoaded?: () => void
   ) {
     const normalized = (staffEmail || '').trim().toLowerCase();
     if (!normalized) {
       onData([]);
+      onInitialLoaded?.();
       return () => {};
     }
     const { db, isConfigured } = this.getDb();
-    if (!isConfigured || !db) return () => {};
+    if (!isConfigured || !db) {
+      onInitialLoaded?.();
+      return () => {};
+    }
 
     try {
       const q = query(collection(db, 'staff_access'), where('staffEmail', '==', normalized));
@@ -1173,14 +1233,17 @@ export class MarqeiService {
             return a.professionalName.localeCompare(b.professionalName, 'pt-BR', { sensitivity: 'base' });
           });
           onData(links);
+          onInitialLoaded?.();
         },
         (err) => {
           console.warn('Erro ao buscar acessos de equipe:', err);
           onData([]);
+          onInitialLoaded?.();
         }
       );
     } catch (e) {
       console.warn('Erro ao escutar acessos de equipe:', e);
+      onInitialLoaded?.();
       return () => {};
     }
   }

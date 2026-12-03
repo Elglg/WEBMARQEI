@@ -41,6 +41,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
         {/* 2. Agenda */}
         <button
           type="button"
+          data-tour-id="NAV_AGENDA"
           onClick={() => onTabChange('agenda')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
             activeTab === 'agenda'
@@ -56,6 +57,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
         <div className="flex flex-col items-center justify-center flex-1 h-full">
           <button
             type="button"
+            data-tour-id="QUICK_ADD_FAB"
             onClick={onOpenActions}
             className="w-12 h-12 -mt-4 rounded-full bg-[#FF7A1A] hover:bg-[#D95500] active:scale-95 text-white flex items-center justify-center shadow-md shadow-[#FF7A1A]/30 transition cursor-pointer"
             title="Ações Rápidas"
@@ -68,6 +70,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
         {/* 4. Financeiro */}
         <button
           type="button"
+          data-tour-id="NAV_FINANCEIRO"
           onClick={() => onTabChange('financeiro')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
             activeTab === 'financeiro'
@@ -84,6 +87,7 @@ export const BottomNavBar: React.FC<BottomNavBarProps> = ({
         {/* 5. Clientes */}
         <button
           type="button"
+          data-tour-id="NAV_CLIENTES"
           onClick={() => onTabChange('clientes')}
           className={`flex flex-col items-center justify-center flex-1 h-full transition cursor-pointer ${
             activeTab === 'clientes'

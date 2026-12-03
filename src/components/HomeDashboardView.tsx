@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { Appointment, Client, UserRole } from '../types/marqei';
 import { Transaction } from '../data/initialData';
+import { DashboardChecklistCard } from './DashboardChecklistCard';
+import { ChecklistItemId, DashboardChecklistState } from '../utils/onboardingEngine';
 import {
   calculateAge,
   calculateClientProfileStats,
@@ -40,6 +42,11 @@ interface HomeDashboardViewProps {
   onSelectClient: (client: Client) => void;
   pendingOnlineRequestsCount?: number;
   onOpenOnlineBookingRequests?: () => void;
+  checklistState?: DashboardChecklistState;
+  onChecklistItemClick?: (itemId: ChecklistItemId) => void;
+  onResumeOnboardingWizard?: () => void;
+  onDismissChecklist?: () => void;
+  onOpenBusinessUpgrade?: () => void;
 }
 
 export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
@@ -54,7 +61,12 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
   onSelectAppointment,
   onSelectClient,
   pendingOnlineRequestsCount = 0,
-  onOpenOnlineBookingRequests
+  onOpenOnlineBookingRequests,
+  checklistState,
+  onChecklistItemClick,
+  onResumeOnboardingWizard,
+  onDismissChecklist,
+  onOpenBusinessUpgrade
 }) => {
   const isOwner = currentRole === 'dono';
   const [selectedPeriod, setSelectedPeriod] = useState<'month' | 'week' | 'all'>('month');
@@ -337,9 +349,29 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
         </div>
       )}
 
+      {/* CHECKLIST INTELIGENTE (DINÂMICO PELO BANCO REAL) */}
+      {isOwner &&
+        checklistState &&
+        !checklistState.dismissed &&
+        onChecklistItemClick &&
+        onResumeOnboardingWizard &&
+        onDismissChecklist &&
+        onOpenBusinessUpgrade && (
+          <DashboardChecklistCard
+            state={checklistState}
+            onItemClick={onChecklistItemClick}
+            onResumeWizard={onResumeOnboardingWizard}
+            onDismissChecklist={onDismissChecklist}
+            onOpenBusinessUpgrade={onOpenBusinessUpgrade}
+          />
+        )}
+
       {/* 1. DADOS DO MEU NEGÓCIO (EXCLUSIVO DONO) */}
       {isOwner ? (
-        <div className="bg-white rounded-2xl p-5 border border-[#D6D6DC]">
+        <div
+          data-tour-id="HOME_SUMMARY"
+          className="bg-white rounded-2xl p-5 border border-[#D6D6DC]"
+        >
           <div className="flex items-center justify-between mb-4 relative">
             <h2 className="font-bold text-[#0F0F12] text-sm">Dados do meu negócio</h2>
             <div className="relative">
@@ -423,7 +455,10 @@ export const HomeDashboardView: React.FC<HomeDashboardViewProps> = ({
           </div>
         </div>
       ) : (
-        <div className="bg-white rounded-2xl p-5 border border-[#D6D6DC]">
+        <div
+          data-tour-id="HOME_SUMMARY"
+          className="bg-white rounded-2xl p-5 border border-[#D6D6DC]"
+        >
           <h2 className="font-bold text-[#0F0F12] text-sm mb-1">Meu Painel de Atendimento</h2>
           <p className="text-xs text-[#4A4A56]">
             Horários, clientes e atendimentos do dia sincronizados com o MARQEI.

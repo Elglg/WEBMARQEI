@@ -73,7 +73,7 @@ export const BusinessUpgradeModal: React.FC<BusinessUpgradeModalProps> = ({
             }}
             className="flex-1 min-h-[44px] rounded-xl bg-blue-700 hover:bg-blue-800 text-white font-bold text-xs cursor-pointer"
           >
-            Conhecer Plano Business
+            Conhecer plano Business
           </button>
         </div>
       </div>

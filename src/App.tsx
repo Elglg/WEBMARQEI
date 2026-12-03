@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { MobileHeader } from './components/MobileHeader';
 import { BottomNavBar } from './components/BottomNavBar';
 import { HomeDashboardView } from './components/HomeDashboardView';
@@ -10,6 +10,11 @@ import { LoginView } from './components/LoginView';
 import { BlockedAccessView } from './components/BlockedAccessView';
 import { StaffModeView } from './components/StaffModeView';
 import { ErrorPopupToast } from './components/ErrorPopupToast';
+import { OnboardingWelcomeView } from './components/OnboardingWelcomeView';
+import { OnboardingWizardModal } from './components/OnboardingWizardModal';
+import { HelpCenterModal } from './components/HelpCenterModal';
+import { ProductTourOverlay } from './components/ProductTourOverlay';
+import { ServiceModal } from './components/ServiceModal';
 
 import { ActionsModal } from './components/ActionsModal';
 import { OwnerPanelModal } from './components/OwnerPanelModal';
@@ -57,11 +62,12 @@ import {
   AppConfigPayment
 } from './types/marqei';
 
-import { MarqeiService } from './services/marqeiService';
+import { KAROL_PROTECTED_UID, MarqeiService } from './services/marqeiService';
 import { AuthService } from './services/authService';
 import { initializeMarqeiFirebase } from './firebase/config';
 import {
   addDaysToIsoDate,
+  buildBookingUrl,
   checkAppointmentConflict,
   encodeAppointmentServices,
   formatWorkingDays,
@@ -74,6 +80,14 @@ import {
   normalizePhoneForWhatsApp,
   resolveClientName
 } from './utils/marqeiUtils';
+import {
+  ChecklistItemId,
+  computeDashboardChecklist,
+  getOnboardingStepsForPlan,
+  getTourStepsForPlan,
+  hasCustomizedBusinessInfo,
+  OnboardingStepId
+} from './utils/onboardingEngine';
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
@@ -81,6 +95,8 @@ export default function App() {
   const [isEmailVerified, setIsEmailVerified] = useState<boolean>(false);
   const [currentUid, setCurrentUid] = useState<string | null>(null);
   const [isSubscriptionLoaded, setIsSubscriptionLoaded] = useState<boolean>(false);
+  const [isSettingsLoaded, setIsSettingsLoaded] = useState<boolean>(false);
+  const [isStaffInvitesLoaded, setIsStaffInvitesLoaded] = useState<boolean>(false);
 
   const [profile, setProfile] = useState(INITIAL_USER_PROFILE);
   const [currentRole, setCurrentRole] = useState<UserRole>('dono');
@@ -150,11 +166,24 @@ export default function App() {
   const [isEditBusinessOpen, setIsEditBusinessOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isEquipeOpen, setIsEquipeOpen] = useState(false);
+  const [equipeInitialMode, setEquipeInitialMode] = useState<'list' | 'create' | 'edit'>('list');
+  const [equipeInitialProf, setEquipeInitialProf] = useState<Professional | null>(null);
   const [isBookingLinkOpen, setIsBookingLinkOpen] = useState(false);
   const [isOnlineRequestsOpen, setIsOnlineRequestsOpen] = useState(false);
   const [isPixModalOpen, setIsPixModalOpen] = useState(false);
   const [pixInitialTier, setPixInitialTier] = useState<'individual' | 'business'>('individual');
   const [businessUpgradeFeature, setBusinessUpgradeFeature] = useState<string | null>(null);
+
+  // Onboarding, Checklist, Central de Ajuda e Tour Interativo
+  const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = useState(false);
+  const [onboardingWizardStepIndex, setOnboardingWizardStepIndex] = useState(0);
+  const [isServiceModalOpen, setIsServiceModalOpen] = useState(false);
+  const [editingServiceForModal, setEditingServiceForModal] = useState<ServiceItem | null>(null);
+  const [isHelpCenterOpen, setIsHelpCenterOpen] = useState(false);
+  const [isTourActive, setIsTourActive] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
+  const [infoNotice, setInfoNotice] = useState('');
+  const infoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
 
@@ -183,6 +212,8 @@ export default function App() {
           setCurrentUid(null);
           setIsEmailVerified(false);
           setIsSubscriptionLoaded(false);
+          setIsSettingsLoaded(false);
+          setIsStaffInvitesLoaded(false);
           setStaffWorkspaces([]);
           setActiveStaffWorkspace(null);
           setStaffAppointments([]);
@@ -190,6 +221,9 @@ export default function App() {
           setStaffSettings(null);
           setStaffProfessional(null);
           setStaffWorkspaceError(null);
+          setIsOnboardingWizardOpen(false);
+          setIsHelpCenterOpen(false);
+          setIsTourActive(false);
           setIsAuthenticated(false);
         }
         setIsAuthLoading(false);
@@ -208,6 +242,8 @@ export default function App() {
 
     // Zera estado local antes de receber snapshots reais
     setIsSubscriptionLoaded(false);
+    setIsSettingsLoaded(false);
+    setIsStaffInvitesLoaded(false);
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -234,12 +270,18 @@ export default function App() {
     const unsubProd = MarqeiService.subscribeToProducts(currentUid, setProducts);
     const unsubBlk = MarqeiService.subscribeToBlockedTimes(currentUid, setBlockedTimes);
     const unsubProf = MarqeiService.subscribeToProfessionals(currentUid, setProfessionals);
-    const unsubSet = MarqeiService.subscribeToSettings(currentUid, (data) => {
-      setSettings(data);
-      if (data.businessName) {
-        setProfile((p) => ({ ...p, displayName: data.businessName }));
+    const unsubSet = MarqeiService.subscribeToSettings(
+      currentUid,
+      (data) => {
+        setSettings(data);
+        if (data.businessName) {
+          setProfile((p) => ({ ...p, displayName: data.businessName }));
+        }
+      },
+      () => {
+        setIsSettingsLoaded(true);
       }
-    });
+    );
     const unsubSub = MarqeiService.subscribeToSubscription(
       currentUid,
       (sub) => {
@@ -318,33 +360,48 @@ export default function App() {
     if (!isFirebaseLive || !isAuthenticated || !currentUid || !profile.email) {
       setStaffWorkspaces([]);
       setActiveStaffWorkspace(null);
+      setIsStaffInvitesLoaded(true);
       return;
     }
 
-    const unsubInvites = MarqeiService.subscribeToStaffInvites(profile.email, (links) => {
-      setStaffWorkspaces(links);
-      setActiveStaffWorkspace((prev) => {
-        if (!prev) return null;
-        const matched = links.find((l) => l.docId === prev.docId);
-        if (!matched) {
-          setStaffAppointments([]);
-          setStaffBlockedTimes([]);
-          setStaffSettings(null);
-          setStaffProfessional(null);
-          setStaffWorkspaceError(null);
-          setStaffBannerNotice('Seu acesso à equipe deste salão foi desativado ou removido.');
-          return null;
-        }
-        return matched;
-      });
-    });
+    setIsStaffInvitesLoaded(false);
+    const unsubInvites = MarqeiService.subscribeToStaffInvites(
+      profile.email,
+      (links) => {
+        setStaffWorkspaces(links);
+        setActiveStaffWorkspace((prev) => {
+          if (!prev) return null;
+          const matched = links.find((l) => l.docId === prev.docId);
+          if (!matched) {
+            setStaffAppointments([]);
+            setStaffBlockedTimes([]);
+            setStaffSettings(null);
+            setStaffProfessional(null);
+            setStaffWorkspaceError(null);
+            setStaffBannerNotice('Seu acesso à equipe deste salão foi desativado ou removido.');
+            return null;
+          }
+          return matched;
+        });
+      },
+      () => {
+        setIsStaffInvitesLoaded(true);
+      }
+    );
 
     return () => unsubInvites();
   }, [isFirebaseLive, isAuthenticated, currentUid, profile.email]);
 
   // Auto-entrada ou restauração de preferência do Modo Equipe (espelha MainViewModel.kt)
   useEffect(() => {
-    if (!isAuthenticated || !currentUid || !isSubscriptionLoaded || staffWorkspaces.length === 0) {
+    if (
+      !isAuthenticated ||
+      !currentUid ||
+      !isSubscriptionLoaded ||
+      !isSettingsLoaded ||
+      !isStaffInvitesLoaded ||
+      staffWorkspaces.length === 0
+    ) {
       return;
     }
     if (activeStaffWorkspace) return;
@@ -369,7 +426,9 @@ export default function App() {
       clients.length > 0 ||
       services.length > 0 ||
       transactions.length > 0 ||
-      professionals.length > 0;
+      professionals.length > 0 ||
+      Boolean(settings.onboardingWelcomeSeen) ||
+      hasCustomizedBusinessInfo(settings);
 
     if (
       staffWorkspaces.length === 1 &&
@@ -377,15 +436,14 @@ export default function App() {
       !isAdmin &&
       !hasOwnData
     ) {
-      const timer = setTimeout(() => {
-        setActiveStaffWorkspace(staffWorkspaces[0]);
-      }, 350);
-      return () => clearTimeout(timer);
+      setActiveStaffWorkspace(staffWorkspaces[0]);
     }
   }, [
     isAuthenticated,
     currentUid,
     isSubscriptionLoaded,
+    isSettingsLoaded,
+    isStaffInvitesLoaded,
     staffWorkspaces,
     activeStaffWorkspace,
     subscription,
@@ -394,7 +452,8 @@ export default function App() {
     clients.length,
     services.length,
     transactions.length,
-    professionals.length
+    professionals.length,
+    settings
   ]);
 
   // Sincronização em tempo real dos dados do salão para o profissional logado
@@ -481,6 +540,39 @@ export default function App() {
     professionals
   ]);
 
+  // Proteção automática de downgrade (Business -> Individual): desativa link público sem apagar dados cadastrados
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || !isSubscriptionLoaded || !isSettingsLoaded || activeStaffWorkspace) {
+      return;
+    }
+    if (businessAccess) return;
+
+    if (isEquipeOpen) setIsEquipeOpen(false);
+    if (isBookingLinkOpen) setIsBookingLinkOpen(false);
+    if (isOnlineRequestsOpen) setIsOnlineRequestsOpen(false);
+
+    if (settings.onlineBookingEnabled && currentUid !== KAROL_PROTECTED_UID) {
+      const downgraded: BusinessSettings = {
+        ...settings,
+        onlineBookingEnabled: false,
+        updatedAt: Date.now()
+      };
+      setSettings(downgraded);
+      MarqeiService.updateSettings(currentUid, downgraded, false);
+    }
+  }, [
+    isFirebaseLive,
+    currentUid,
+    isSubscriptionLoaded,
+    isSettingsLoaded,
+    activeStaffWorkspace,
+    businessAccess,
+    settings,
+    isEquipeOpen,
+    isBookingLinkOpen,
+    isOnlineRequestsOpen
+  ]);
+
   const handleLoginSuccess = (
     userEmail: string,
     userUid: string,
@@ -496,6 +588,8 @@ export default function App() {
     };
     if (currentUid !== userUid) {
       setIsSubscriptionLoaded(false);
+      setIsSettingsLoaded(false);
+      setIsStaffInvitesLoaded(false);
     }
     setCurrentUid(userUid);
     setIsEmailVerified(emailVerified);
@@ -520,6 +614,8 @@ export default function App() {
     setCurrentUid(null);
     setIsEmailVerified(false);
     setIsSubscriptionLoaded(false);
+    setIsSettingsLoaded(false);
+    setIsStaffInvitesLoaded(false);
     setProfile(INITIAL_USER_PROFILE);
     setSettings(INITIAL_SETTINGS);
     setSubscription(INITIAL_SUBSCRIPTION);
@@ -541,10 +637,16 @@ export default function App() {
     setIsStaffSyncing(false);
     setStaffWorkspaceError(null);
     setStaffBannerNotice('');
+    setInfoNotice('');
     lastStaffSyncSigRef.current = '';
     setSelectedAgendaProfId(null);
     setIsOwnerPanelOpen(false);
     setIsSyncModalOpen(false);
+    setIsOnboardingWizardOpen(false);
+    setOnboardingWizardStepIndex(0);
+    setIsHelpCenterOpen(false);
+    setIsTourActive(false);
+    setTourStepIndex(0);
     setIsAuthenticated(false);
     setActiveTab('inicio');
   };
@@ -977,19 +1079,264 @@ export default function App() {
   };
 
   // ==================== SETTINGS HANDLERS ====================
+  const showInfoToast = (message: string) => {
+    if (infoNoticeTimerRef.current) {
+      clearTimeout(infoNoticeTimerRef.current);
+    }
+    setInfoNotice(message);
+    infoNoticeTimerRef.current = setTimeout(() => {
+      setInfoNotice('');
+    }, 4200);
+  };
+
   const handleUpdateSettings = async (updates: Partial<BusinessSettings>) => {
     if (!currentUid) return;
     const targetUid = currentUid;
     const next: BusinessSettings = {
       ...settings,
       ...updates,
+      onlineBookingEnabled: businessAccess
+        ? updates.onlineBookingEnabled ?? settings.onlineBookingEnabled
+        : false,
       updatedAt: Date.now()
     };
     setSettings(next);
     if (updates.businessName) {
       setProfile((prev) => ({ ...prev, displayName: updates.businessName! }));
     }
-    await MarqeiService.updateSettings(targetUid, next);
+    await MarqeiService.updateSettings(targetUid, next, businessAccess);
+  };
+
+  // ==================== ONBOARDING, CHECKLIST & TOUR HANDLERS ====================
+  const onboardingSteps = useMemo(
+    () => getOnboardingStepsForPlan(businessAccess),
+    [businessAccess]
+  );
+
+  const checklistState = useMemo(
+    () =>
+      computeDashboardChecklist(
+        settings,
+        services,
+        professionals,
+        onlineBookingRequests,
+        businessAccess
+      ),
+    [settings, services, professionals, onlineBookingRequests, businessAccess]
+  );
+
+  const isChecklistVisible = currentRole === 'dono' && !checklistState.dismissed;
+  const tourSteps = useMemo(
+    () => getTourStepsForPlan(businessAccess, isChecklistVisible),
+    [businessAccess, isChecklistVisible]
+  );
+
+  const openTeamSafely = (
+    mode: 'list' | 'create' | 'edit' = 'list',
+    prof: Professional | null = null
+  ) => {
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Equipe e Comissões');
+      return;
+    }
+    setEquipeInitialMode(mode);
+    setEquipeInitialProf(prof);
+    setIsEquipeOpen(true);
+  };
+
+  const openBookingLinkSafely = () => {
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      return;
+    }
+    setIsBookingLinkOpen(true);
+  };
+
+  const openOnlineRequestsSafely = () => {
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Solicitações Online');
+      return;
+    }
+    setIsOnlineRequestsOpen(true);
+  };
+
+  const startOnboardingFromWelcome = async () => {
+    setOnboardingWizardStepIndex(0);
+    setIsOnboardingWizardOpen(true);
+    await handleUpdateSettings({
+      onboardingWelcomeSeen: true,
+      onboardingStatus: 'in_progress',
+      onboardingStep: 0
+    });
+  };
+
+  const deferOnboardingFromWelcome = async () => {
+    setIsOnboardingWizardOpen(false);
+    await handleUpdateSettings({
+      onboardingWelcomeSeen: true,
+      onboardingStatus: 'deferred',
+      onboardingStep: 0
+    });
+  };
+
+  const openOnboardingWizard = async (targetStepId?: OnboardingStepId) => {
+    let idx = Math.max(0, Math.min(onboardingSteps.length - 1, settings.onboardingStep || 0));
+    if (targetStepId) {
+      const matchedIdx = onboardingSteps.indexOf(targetStepId);
+      if (matchedIdx >= 0) idx = matchedIdx;
+    } else if (settings.onboardingStatus === 'completed') {
+      idx = 0;
+    }
+    setOnboardingWizardStepIndex(idx);
+    setIsOnboardingWizardOpen(true);
+    await handleUpdateSettings({
+      onboardingWelcomeSeen: true,
+      onboardingStatus: settings.onboardingStatus === 'completed' ? 'completed' : 'in_progress',
+      onboardingStep: idx
+    });
+  };
+
+  const handleWizardStepChange = async (nextIndex: number) => {
+    const clamped = Math.max(0, Math.min(onboardingSteps.length - 1, nextIndex));
+    setOnboardingWizardStepIndex(clamped);
+    await handleUpdateSettings({
+      onboardingStep: clamped
+    });
+  };
+
+  const deferOnboardingFromWizard = async () => {
+    setIsOnboardingWizardOpen(false);
+    await handleUpdateSettings({
+      onboardingWelcomeSeen: true,
+      onboardingStatus: 'deferred',
+      onboardingStep: onboardingWizardStepIndex
+    });
+  };
+
+  const startInteractiveTour = async () => {
+    const steps = getTourStepsForPlan(businessAccess, isChecklistVisible);
+    if (steps.length === 0) return;
+    setIsHelpCenterOpen(false);
+    setIsOnboardingWizardOpen(false);
+    setTourStepIndex(0);
+    setIsTourActive(true);
+    setActiveTab(steps[0].requiredTab);
+    await handleUpdateSettings({
+      tourStatus: 'in_progress',
+      tourStepIndex: 0
+    });
+  };
+
+  const completeOnboardingWizard = async () => {
+    const lastIdx = Math.max(0, onboardingSteps.length - 1);
+    const shouldAutoStartTour = settings.tourStatus === 'not_started';
+    setIsOnboardingWizardOpen(false);
+    await handleUpdateSettings({
+      onboardingWelcomeSeen: true,
+      onboardingStatus: 'completed',
+      onboardingStep: lastIdx
+    });
+    if (shouldAutoStartTour) {
+      await startInteractiveTour();
+    }
+  };
+
+  const markBookingLinkShared = async () => {
+    if (!settings.bookingLinkShared) {
+      await handleUpdateSettings({ bookingLinkShared: true });
+    }
+  };
+
+  const handleShareBookingLinkAction = async () => {
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      return;
+    }
+    if (!settings.onlineBookingEnabled || !isValidSlug(settings.bookingSlug || '')) {
+      openBookingLinkSafely();
+      return;
+    }
+    const shareUrl = buildBookingUrl(settings.bookingSlug || '', settings.bookingBaseUrl || '');
+    if (shareUrl && navigator.clipboard) {
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        showInfoToast('Link de agendamento copiado!');
+      } catch {
+        // Fallback opens modal
+        openBookingLinkSafely();
+      }
+    }
+    await markBookingLinkShared();
+  };
+
+  const handleChecklistItemClick = (itemId: ChecklistItemId) => {
+    switch (itemId) {
+      case 'SERVICES':
+        if (services.length === 0) {
+          setEditingServiceForModal(null);
+          setIsServiceModalOpen(true);
+        } else {
+          setActiveTab('servicos');
+        }
+        break;
+      case 'PROFESSIONALS':
+        openTeamSafely(professionals.length === 0 ? 'create' : 'list', null);
+        break;
+      case 'BOOKING_LINK_AND_HOURS':
+        openBookingLinkSafely();
+        break;
+      case 'BUSINESS_INFO':
+        setIsEditBusinessOpen(true);
+        break;
+      case 'SHARE_BOOKING_LINK':
+        handleShareBookingLinkAction();
+        break;
+    }
+  };
+
+  const handleNextTourStep = async () => {
+    const nextIdx = tourStepIndex + 1;
+    if (nextIdx >= tourSteps.length) {
+      await completeInteractiveTour();
+      return;
+    }
+    setTourStepIndex(nextIdx);
+    setActiveTab(tourSteps[nextIdx].requiredTab);
+    await handleUpdateSettings({
+      tourStatus: 'in_progress',
+      tourStepIndex: nextIdx
+    });
+  };
+
+  const handlePreviousTourStep = async () => {
+    const prevIdx = Math.max(0, tourStepIndex - 1);
+    setTourStepIndex(prevIdx);
+    if (tourSteps[prevIdx]) {
+      setActiveTab(tourSteps[prevIdx].requiredTab);
+    }
+    await handleUpdateSettings({
+      tourStatus: 'in_progress',
+      tourStepIndex: prevIdx
+    });
+  };
+
+  const skipInteractiveTour = async () => {
+    setIsTourActive(false);
+    await handleUpdateSettings({
+      tourStatus: 'skipped',
+      tourStepIndex
+    });
+  };
+
+  const completeInteractiveTour = async () => {
+    const lastIdx = Math.max(0, tourSteps.length - 1);
+    setIsTourActive(false);
+    setActiveTab('inicio');
+    await handleUpdateSettings({
+      tourStatus: 'completed',
+      tourStepIndex: lastIdx
+    });
+    showInfoToast('Guia concluído! Use o ícone de Ajuda (?) no topo quando quiser rever.');
   };
 
   const handleReportPixPayment = async () => {
@@ -1015,7 +1362,7 @@ export default function App() {
     active: boolean;
     availableOnline: boolean;
   }) => {
-    if (!currentUid) return;
+    if (!currentUid || !businessAccess) return;
     const targetUid = currentUid;
     const existing = profData.id ? professionals.find((p) => p.id === profData.id) : undefined;
     const saved = await MarqeiService.saveProfessional(
@@ -1041,7 +1388,7 @@ export default function App() {
   };
 
   const handleDeleteProfessional = async (professionalId: string) => {
-    if (!currentUid) return;
+    if (!currentUid || !businessAccess) return;
     const targetUid = currentUid;
     const existing = professionals.find((p) => p.id === professionalId);
     setProfessionals((prev) => prev.filter((p) => p.id !== professionalId));
@@ -1063,6 +1410,10 @@ export default function App() {
     baseUrl: string;
   }) => {
     if (!currentUid) return;
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      return;
+    }
     const targetUid = currentUid;
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
@@ -1079,7 +1430,7 @@ export default function App() {
       updatedAt: Date.now()
     };
     setSettings(nextSettings);
-    await MarqeiService.updateSettings(targetUid, nextSettings);
+    await MarqeiService.updateSettings(targetUid, nextSettings, businessAccess);
     if (oldSlug && oldSlug !== config.slug) {
       await MarqeiService.rotatePublicBookingSlug(
         targetUid,
@@ -1104,6 +1455,10 @@ export default function App() {
 
   const handleRotateBookingSlug = async (newSlug: string) => {
     if (!currentUid) return;
+    if (!businessAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      return;
+    }
     const targetUid = currentUid;
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
@@ -1112,7 +1467,7 @@ export default function App() {
       updatedAt: Date.now()
     };
     setSettings(nextSettings);
-    await MarqeiService.updateSettings(targetUid, nextSettings);
+    await MarqeiService.updateSettings(targetUid, nextSettings, businessAccess);
     await MarqeiService.rotatePublicBookingSlug(
       targetUid,
       oldSlug,
@@ -1355,12 +1710,65 @@ export default function App() {
   const trialDaysRemaining =
     subscription.status === 'trial' ? getRemainingTrialDays(subscription) : null;
 
+  const staffPrefKey = currentUid ? `marqei_staff_pref_${currentUid}` : '';
+  const savedStaffPref = staffPrefKey ? localStorage.getItem(staffPrefKey) : null;
+  const willAutoRestoreStaff = Boolean(
+    savedStaffPref &&
+      savedStaffPref !== 'PERSONAL' &&
+      staffWorkspaces.some((l) => l.docId === savedStaffPref)
+  );
+  const hasOwnOwnerData =
+    appointments.length > 0 ||
+    clients.length > 0 ||
+    services.length > 0 ||
+    transactions.length > 0 ||
+    professionals.length > 0 ||
+    Boolean(settings.onboardingWelcomeSeen) ||
+    hasCustomizedBusinessInfo(settings);
+  const willAutoEnterStaff =
+    staffWorkspaces.length === 1 &&
+    !savedStaffPref &&
+    !isSubscriptionActive(subscription) &&
+    !isAdmin &&
+    !hasOwnOwnerData;
+
+  const initialSyncReady = !isFirebaseLive || (isSettingsLoaded && isStaffInvitesLoaded);
+  const shouldShowWelcomeScreen =
+    initialSyncReady &&
+    !activeStaffWorkspace &&
+    !willAutoRestoreStaff &&
+    !willAutoEnterStaff &&
+    !settings.onboardingWelcomeSeen &&
+    !isOnboardingWizardOpen;
+
+  const welcomePlanBadgeText = businessAccess
+    ? 'Plano Business Ativo'
+    : subscription.status === 'trial' && trialDaysRemaining !== null
+    ? `Plano Individual • ${trialDaysRemaining} ${trialDaysRemaining === 1 ? 'dia' : 'dias'} de teste`
+    : 'Plano Individual';
+
   return (
     <div className="min-h-screen bg-[#F6F6F8] text-[#0F0F12] flex flex-col selection:bg-[#FF7A1A] selection:text-white">
       <ErrorPopupToast
         message={staffBannerNotice}
         onClose={() => setStaffBannerNotice('')}
       />
+
+      {infoNotice && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] w-[calc(100%-2rem)] max-w-md pointer-events-auto">
+          <div className="bg-[#0F0F12] text-white rounded-2xl px-4 py-3 shadow-xl border border-white/10 flex items-center justify-between gap-3 text-xs font-semibold">
+            <span>{infoNotice}</span>
+            <button
+              type="button"
+              onClick={() => setInfoNotice('')}
+              className="text-white/70 hover:text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              OK
+            </button>
+          </div>
+        </div>
+      )}
+
       <MobileHeader
         profile={profile}
         subtitle={settings.businessSubtitle}
@@ -1383,7 +1791,8 @@ export default function App() {
           setPixInitialTier('individual');
           setIsPixModalOpen(true);
         }}
-        onOpenOnlineRequests={() => setIsOnlineRequestsOpen(true)}
+        onOpenOnlineRequests={openOnlineRequestsSafely}
+        onOpenHelpCenter={() => setIsHelpCenterOpen(true)}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
         onOpenSyncModal={isAdmin ? () => setIsSyncModalOpen(true) : undefined}
         onToggleRole={handleToggleRole}
@@ -1398,7 +1807,12 @@ export default function App() {
             clients={clients}
             transactions={transactions}
             pendingOnlineRequestsCount={pendingOnlineRequestsCount}
-            onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
+            onOpenOnlineBookingRequests={openOnlineRequestsSafely}
+            checklistState={checklistState}
+            onChecklistItemClick={handleChecklistItemClick}
+            onResumeOnboardingWizard={() => openOnboardingWizard()}
+            onDismissChecklist={() => handleUpdateSettings({ checklistDismissed: true })}
+            onOpenBusinessUpgrade={() => setBusinessUpgradeFeature('Agendamento por Link e Equipe')}
             onNavigateToTab={setActiveTab}
             onOpenActions={() => setIsActionsModalOpen(true)}
             onOpenNewTransaction={() => {
@@ -1429,7 +1843,7 @@ export default function App() {
             selectedProfessionalId={selectedAgendaProfId}
             onSelectProfessional={setSelectedAgendaProfId}
             pendingOnlineRequestsCount={pendingOnlineRequestsCount}
-            onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
+            onOpenOnlineBookingRequests={openOnlineRequestsSafely}
             onOpenNewAppointment={(initialHour) => {
               setEditingAppointment(null);
               setPreselectedClientId(undefined);
@@ -1532,9 +1946,9 @@ export default function App() {
         onOpenInventory={() => setIsInventoryOpen(true)}
         onOpenClients={() => setActiveTab('clientes')}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
-        onOpenBookingLink={() => setIsBookingLinkOpen(true)}
-        onOpenOnlineBookingRequests={() => setIsOnlineRequestsOpen(true)}
-        onOpenTeam={() => setIsEquipeOpen(true)}
+        onOpenBookingLink={openBookingLinkSafely}
+        onOpenOnlineBookingRequests={openOnlineRequestsSafely}
+        onOpenTeam={() => openTeamSafely('list', null)}
         onOpenPixSubscription={() => {
           setPixInitialTier('individual');
           setIsPixModalOpen(true);
@@ -1717,26 +2131,33 @@ export default function App() {
       )}
 
       <EquipeModal
-        isOpen={isEquipeOpen}
-        onClose={() => setIsEquipeOpen(false)}
+        isOpen={isEquipeOpen && businessAccess}
+        onClose={() => {
+          setIsEquipeOpen(false);
+          setEquipeInitialMode('list');
+          setEquipeInitialProf(null);
+        }}
         professionals={professionals}
+        initialFormMode={equipeInitialMode}
+        initialProfessional={equipeInitialProf}
         onSaveProfessional={handleSaveProfessional}
         onDeleteProfessional={handleDeleteProfessional}
       />
 
       <BookingLinkModal
-        isOpen={isBookingLinkOpen}
+        isOpen={isBookingLinkOpen && businessAccess}
         onClose={() => setIsBookingLinkOpen(false)}
         settings={settings}
         userUid={currentUid}
         pendingRequestsCount={pendingOnlineRequestsCount}
-        onOpenRequests={() => setIsOnlineRequestsOpen(true)}
+        onOpenRequests={openOnlineRequestsSafely}
         onSaveConfig={handleSaveOnlineBookingConfig}
         onRotateSlug={handleRotateBookingSlug}
+        onLinkShared={markBookingLinkShared}
       />
 
       <OnlineBookingRequestsModal
-        isOpen={isOnlineRequestsOpen}
+        isOpen={isOnlineRequestsOpen && businessAccess}
         onClose={() => setIsOnlineRequestsOpen(false)}
         requests={onlineBookingRequests}
         businessName={settings.businessName || profile.displayName}
@@ -1744,7 +2165,7 @@ export default function App() {
         appointments={appointments}
         blockedTimes={blockedTimes}
         clients={clients}
-        onOpenLinkSettings={() => setIsBookingLinkOpen(true)}
+        onOpenLinkSettings={openBookingLinkSafely}
         onApproveRequest={handleApproveBookingRequest}
         onRejectRequest={handleRejectBookingRequest}
       />
@@ -1768,6 +2189,73 @@ export default function App() {
           setPixInitialTier('business');
           setIsPixModalOpen(true);
         }}
+      />
+
+      {shouldShowWelcomeScreen && (
+        <OnboardingWelcomeView
+          userDisplayName={profile.displayName || settings.businessName}
+          hasBusinessAccess={businessAccess}
+          planBadgeText={welcomePlanBadgeText}
+          onStartConfiguration={startOnboardingFromWelcome}
+          onDeferConfiguration={deferOnboardingFromWelcome}
+        />
+      )}
+
+      <OnboardingWizardModal
+        isOpen={isOnboardingWizardOpen}
+        hasBusinessAccess={businessAccess}
+        steps={onboardingSteps}
+        currentStepIndex={onboardingWizardStepIndex}
+        settings={settings}
+        services={services}
+        professionals={professionals}
+        onStepChange={handleWizardStepChange}
+        onAddOrEditService={(srv) => {
+          setEditingServiceForModal(srv);
+          setIsServiceModalOpen(true);
+        }}
+        onAddOrEditProfessional={(prof) =>
+          openTeamSafely(prof ? 'edit' : 'create', prof)
+        }
+        onOpenBusinessProfileEditor={() => setIsEditBusinessOpen(true)}
+        onOpenBookingLinkConfigurator={openBookingLinkSafely}
+        onShareBookingLink={handleShareBookingLinkAction}
+        onOpenBusinessUpgrade={(featureName) => setBusinessUpgradeFeature(featureName)}
+        onDefer={deferOnboardingFromWizard}
+        onComplete={completeOnboardingWizard}
+      />
+
+      <ServiceModal
+        isOpen={isServiceModalOpen}
+        editingService={editingServiceForModal}
+        onClose={() => {
+          setIsServiceModalOpen(false);
+          setEditingServiceForModal(null);
+        }}
+        onSaveService={handleSaveService}
+      />
+
+      <HelpCenterModal
+        isOpen={isHelpCenterOpen}
+        hasBusinessAccess={businessAccess}
+        checklistState={checklistState}
+        onClose={() => setIsHelpCenterOpen(false)}
+        onStartTour={startInteractiveTour}
+        onOpenOnboardingWizard={() => {
+          setIsHelpCenterOpen(false);
+          openOnboardingWizard();
+        }}
+        onOpenBusinessUpgrade={(featureName) => setBusinessUpgradeFeature(featureName)}
+      />
+
+      <ProductTourOverlay
+        isActive={isTourActive}
+        steps={tourSteps}
+        currentStepIndex={tourStepIndex}
+        onNext={handleNextTourStep}
+        onPrevious={handlePreviousTourStep}
+        onSkip={skipInteractiveTour}
+        onComplete={completeInteractiveTour}
       />
 
       <OfflineIndicator />
