@@ -17,6 +17,8 @@ import { DashboardChecklistState } from '../utils/onboardingEngine';
 interface HelpCenterModalProps {
   isOpen: boolean;
   hasBusinessAccess: boolean;
+  isBusinessTrial?: boolean;
+  remainingTrialDays?: number | null;
   checklistState: DashboardChecklistState;
   onClose: () => void;
   onStartTour: () => void;
@@ -27,6 +29,8 @@ interface HelpCenterModalProps {
 export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
   isOpen,
   hasBusinessAccess,
+  isBusinessTrial = false,
+  remainingTrialDays = null,
   checklistState,
   onClose,
   onStartTour,
@@ -79,7 +83,11 @@ export const HelpCenterModal: React.FC<HelpCenterModalProps> = ({
                   hasBusinessAccess ? 'text-[#1E3A8A]' : 'text-[#D95500]'
                 }`}
               >
-                {hasBusinessAccess ? 'Plano Business Ativo' : 'Plano Individual'}
+                {hasBusinessAccess
+                  ? isBusinessTrial && remainingTrialDays && remainingTrialDays > 0
+                    ? `Plano Business (Teste · ${remainingTrialDays}d)`
+                    : 'Plano Business Ativo'
+                  : 'Plano Individual'}
               </h3>
             </div>
 

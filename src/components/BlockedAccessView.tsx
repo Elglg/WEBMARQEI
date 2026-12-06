@@ -55,6 +55,9 @@ export const BlockedAccessView: React.FC<BlockedAccessViewProps> = ({
   }, [subscription.planType]);
 
   const isSuspended = isSubscriptionSuspended(subscription);
+  const wasBusinessTrial =
+    subscription.status === 'trial_business' ||
+    (subscription.planType || '').trim().toLowerCase() === 'business_trial';
 
   const currentPrice = useMemo(() => {
     if (selectedTier === 'business') {
@@ -141,11 +144,17 @@ export const BlockedAccessView: React.FC<BlockedAccessViewProps> = ({
             <Lock className="w-8 h-8" />
           </div>
           <h1 className="font-display text-xl font-extrabold text-[#0F0F12]">
-            {isSuspended ? 'Acesso Temporariamente Suspenso' : 'Período de Demonstração Encerrado'}
+            {isSuspended
+              ? 'Acesso Temporariamente Suspenso'
+              : wasBusinessTrial
+              ? 'Período de Teste Encerrado'
+              : 'Período de Demonstração Encerrado'}
           </h1>
           <p className="text-xs sm:text-sm text-[#4A4A56] mt-1.5 leading-relaxed max-w-md">
             {isSuspended
               ? 'O acesso ao aplicativo foi pausado até a regularização da assinatura. Seus dados continuam salvos com segurança.'
+              : wasBusinessTrial
+              ? 'Seu período de teste do Plano Business chegou ao fim. Para continuar usando todos os recursos, ative seu plano via Pix.'
               : 'Seus 7 dias gratuitos de teste chegaram ao fim. Para continuar usando todos os recursos, ative seu plano via Pix.'}
           </p>
         </div>

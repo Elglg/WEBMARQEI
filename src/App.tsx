@@ -15,6 +15,7 @@ import { OnboardingWizardModal } from './components/OnboardingWizardModal';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { ProductTourOverlay } from './components/ProductTourOverlay';
 import { ServiceModal } from './components/ServiceModal';
+import { PublicBookingView } from './components/PublicBookingView';
 
 import { ActionsModal } from './components/ActionsModal';
 import { OwnerPanelModal } from './components/OwnerPanelModal';
@@ -74,12 +75,15 @@ import {
   getRemainingTrialDays,
   getTodayIsoDate,
   hasBusinessAccess,
+  isBusinessTrialActive,
   isSubscriptionAccessAllowed,
   isSubscriptionActive,
+  isTrialActive,
   isValidSlug,
   normalizePhoneForWhatsApp,
   resolveClientName
 } from './utils/marqeiUtils';
+import { resolvePublicBookingSlugFromLocation } from './utils/publicBookingUtils';
 import {
   ChecklistItemId,
   computeDashboardChecklist,
@@ -186,6 +190,22 @@ export default function App() {
   const infoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
+  const [publicBookingSlug, setPublicBookingSlug] = useState<string>(() =>
+    resolvePublicBookingSlugFromLocation(
+      typeof window !== 'undefined' ? window.location.search : '',
+      typeof window !== 'undefined' ? window.location.pathname : ''
+    )
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPublicBookingSlug(
+        resolvePublicBookingSlugFromLocation(window.location.search, window.location.pathname)
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const isAdmin =
     isAuthenticated &&
@@ -196,6 +216,11 @@ export default function App() {
   useEffect(() => {
     const { isConfigured } = initializeMarqeiFirebase();
     setIsFirebaseLive(isConfigured);
+
+    if (publicBookingSlug) {
+      setIsAuthLoading(false);
+      return;
+    }
 
     if (isConfigured) {
       const unsubscribeAuth = AuthService.subscribeToAuthState((user) => {
@@ -349,11 +374,12 @@ export default function App() {
         services,
         appointments,
         blockedTimes,
-        professionals
+        professionals,
+        onlineBookingRequests
       );
     }, 450);
     return () => clearTimeout(timer);
-  }, [isFirebaseLive, currentUid, businessAccess, settings, services, appointments, blockedTimes, professionals]);
+  }, [isFirebaseLive, currentUid, businessAccess, settings, services, appointments, blockedTimes, professionals, onlineBookingRequests]);
 
   // ==================== MODO EQUIPE (STAFF MODE) LISTENERS ====================
   useEffect(() => {
@@ -1008,6 +1034,9 @@ export default function App() {
     name: string;
     price: number;
     durationMinutes: number;
+    description?: string;
+    category?: string;
+    photoBase64?: string;
   }) => {
     if (!currentUid) return;
     const targetUid = currentUid;
@@ -1361,6 +1390,7 @@ export default function App() {
     commissionPercent: number;
     active: boolean;
     availableOnline: boolean;
+    photoBase64?: string;
   }) => {
     if (!currentUid || !businessAccess) return;
     const targetUid = currentUid;
@@ -1439,7 +1469,8 @@ export default function App() {
         services,
         appointments,
         blockedTimes,
-        professionals
+        professionals,
+        onlineBookingRequests
       );
     } else {
       await MarqeiService.syncPublicBookingMirror(
@@ -1448,7 +1479,8 @@ export default function App() {
         services,
         appointments,
         blockedTimes,
-        professionals
+        professionals,
+        onlineBookingRequests
       );
     }
   };
@@ -1475,7 +1507,8 @@ export default function App() {
       services,
       appointments,
       blockedTimes,
-      professionals
+      professionals,
+      onlineBookingRequests
     );
   };
 
@@ -1621,17 +1654,29 @@ export default function App() {
     );
   };
 
-  const handleAdminUpdateSubscription = async (
+  const handleAdminGrantPlanAccess = async (
     targetUserId: string,
-    updates: {
-      status: SubscriptionData['status'];
-      validUntil: number;
-      trialEndDate?: number;
-      planType: string;
-      notes: string;
+    params: {
+      tier: 'individual' | 'business';
+      isTrial: boolean;
+      days: number | null;
+      isLifetime: boolean;
+      notes?: string;
     }
   ) => {
-    await MarqeiService.adminUpdateSubscription(targetUserId, updates);
+    await MarqeiService.adminGrantPlanAccess(targetUserId, params);
+  };
+
+  const handleAdminSuspendSubscription = async (targetUserId: string, notes?: string) => {
+    await MarqeiService.adminSuspendSubscription(targetUserId, notes);
+  };
+
+  const handleAdminUpdateSubscriptionNotes = async (targetUserId: string, notes: string) => {
+    await MarqeiService.adminUpdateSubscriptionNotes(targetUserId, notes);
+  };
+
+  const handleAdminDeleteSubscriptionRecord = async (targetUserId: string) => {
+    await MarqeiService.adminDeleteSubscriptionRecord(targetUserId);
   };
 
   const handleRefreshAccess = async () => {
@@ -1646,6 +1691,10 @@ export default function App() {
     setAppConfig(config);
     await MarqeiService.updateAppConfig(config);
   };
+
+  if (publicBookingSlug) {
+    return <PublicBookingView slug={publicBookingSlug} />;
+  }
 
   if (isAuthLoading || (isAuthenticated && currentUid && isFirebaseLive && !isSubscriptionLoaded && !isAdmin)) {
     return (
@@ -1707,8 +1756,10 @@ export default function App() {
   const pendingOnlineRequestsCount = businessAccess
     ? onlineBookingRequests.filter((r) => r.status === 'pendente').length
     : 0;
-  const trialDaysRemaining =
-    subscription.status === 'trial' ? getRemainingTrialDays(subscription) : null;
+  const isBusinessTrial = isBusinessTrialActive(subscription);
+  const trialDaysRemaining = isTrialActive(subscription)
+    ? getRemainingTrialDays(subscription)
+    : null;
 
   const staffPrefKey = currentUid ? `marqei_staff_pref_${currentUid}` : '';
   const savedStaffPref = staffPrefKey ? localStorage.getItem(staffPrefKey) : null;
@@ -1741,11 +1792,14 @@ export default function App() {
     !settings.onboardingWelcomeSeen &&
     !isOnboardingWizardOpen;
 
-  const welcomePlanBadgeText = businessAccess
-    ? 'Plano Business Ativo'
-    : subscription.status === 'trial' && trialDaysRemaining !== null
-    ? `Plano Individual • ${trialDaysRemaining} ${trialDaysRemaining === 1 ? 'dia' : 'dias'} de teste`
-    : 'Plano Individual';
+  const welcomePlanBadgeText =
+    isBusinessTrial && trialDaysRemaining !== null
+      ? `Teste Business • ${trialDaysRemaining} ${trialDaysRemaining === 1 ? 'dia' : 'dias'}`
+      : businessAccess
+      ? 'Plano Business Ativo'
+      : subscription.status === 'trial' && trialDaysRemaining !== null
+      ? `Plano Individual • ${trialDaysRemaining} ${trialDaysRemaining === 1 ? 'dia' : 'dias'} de teste`
+      : 'Plano Individual';
 
   return (
     <div className="min-h-screen bg-[#F6F6F8] text-[#0F0F12] flex flex-col selection:bg-[#FF7A1A] selection:text-white">
@@ -1778,6 +1832,7 @@ export default function App() {
         canToggleRole={canToggleRole}
         isAdmin={isAdmin}
         trialDaysRemaining={trialDaysRemaining}
+        isBusinessTrial={isBusinessTrial}
         pendingOnlineRequestsCount={pendingOnlineRequestsCount}
         staffWorkspaceCount={staffWorkspaces.length}
         onSwitchToStaffMode={() => {
@@ -1971,7 +2026,10 @@ export default function App() {
           allSubscriptions={allSubscriptions}
           onUpdateSettings={handleUpdateSettings}
           onReportPayment={handleReportPixPayment}
-          onAdminUpdateSubscription={handleAdminUpdateSubscription}
+          onAdminGrantPlanAccess={handleAdminGrantPlanAccess}
+          onAdminSuspendSubscription={handleAdminSuspendSubscription}
+          onAdminUpdateSubscriptionNotes={handleAdminUpdateSubscriptionNotes}
+          onAdminDeleteSubscriptionRecord={handleAdminDeleteSubscriptionRecord}
           onUpdateAppConfig={handleUpdateAppConfig}
           onToggleRole={handleToggleRole}
         />
@@ -2154,6 +2212,7 @@ export default function App() {
         onSaveConfig={handleSaveOnlineBookingConfig}
         onRotateSlug={handleRotateBookingSlug}
         onLinkShared={markBookingLinkShared}
+        onOpenEditBusiness={() => setIsEditBusinessOpen(true)}
       />
 
       <OnlineBookingRequestsModal
@@ -2238,6 +2297,8 @@ export default function App() {
       <HelpCenterModal
         isOpen={isHelpCenterOpen}
         hasBusinessAccess={businessAccess}
+        isBusinessTrial={isBusinessTrial}
+        remainingTrialDays={trialDaysRemaining}
         checklistState={checklistState}
         onClose={() => setIsHelpCenterOpen(false)}
         onStartTour={startInteractiveTour}

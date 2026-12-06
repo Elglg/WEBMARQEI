@@ -10,10 +10,17 @@ import {
   Check,
   Trash2,
   ArrowLeft,
-  AtSign
+  AtSign,
+  Camera,
+  Upload
 } from 'lucide-react';
 import { Professional } from '../types/marqei';
-import { PROFESSIONAL_PALETTE_HEX } from '../utils/marqeiUtils';
+import {
+  compressImageFileToBase64,
+  IMAGE_LIMITS,
+  PROFESSIONAL_PALETTE_HEX,
+  resolveBusinessLogoSrc
+} from '../utils/marqeiUtils';
 import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface EquipeModalProps {
@@ -32,6 +39,7 @@ interface EquipeModalProps {
     commissionPercent: number;
     active: boolean;
     availableOnline: boolean;
+    photoBase64?: string;
   }) => Promise<void>;
   onDeleteProfessional: (id: string) => Promise<void>;
 }
@@ -58,12 +66,15 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   const [commissionText, setCommissionText] = useState('0');
   const [active, setActive] = useState(true);
   const [availableOnline, setAvailableOnline] = useState(true);
+  const [photoBase64, setPhotoBase64] = useState('');
+  const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorField, setErrorField] = useState<'name' | 'email' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -77,6 +88,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
       setCommissionText('0');
       setActive(true);
       setAvailableOnline(true);
+      setPhotoBase64('');
       setErrorMsg('');
       setErrorField(null);
       setConfirmDeleteId(null);
@@ -95,6 +107,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
       );
       setActive(initialProfessional.active);
       setAvailableOnline(initialProfessional.availableOnline);
+      setPhotoBase64(initialProfessional.photoBase64 || '');
       setErrorMsg('');
       setErrorField(null);
       setConfirmDeleteId(null);
@@ -102,6 +115,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     } else {
       setIsFormOpen(false);
       setEditingProf(null);
+      setPhotoBase64('');
       setErrorMsg('');
       setErrorField(null);
       setConfirmDeleteId(null);
@@ -125,6 +139,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setCommissionText('0');
     setActive(true);
     setAvailableOnline(true);
+    setPhotoBase64('');
     setErrorMsg('');
     setErrorField(null);
     setConfirmDeleteId(null);
@@ -145,10 +160,32 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     );
     setActive(prof.active);
     setAvailableOnline(prof.availableOnline);
+    setPhotoBase64(prof.photoBase64 || '');
     setErrorMsg('');
     setErrorField(null);
     setConfirmDeleteId(null);
     setIsFormOpen(true);
+  };
+
+  const handleSelectPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg('');
+    setIsProcessingPhoto(true);
+    try {
+      const optimized = await compressImageFileToBase64(
+        file,
+        IMAGE_LIMITS.THUMBNAIL_MAX_SIZE,
+        0.78,
+        IMAGE_LIMITS.THUMBNAIL_MAX_BYTES
+      );
+      setPhotoBase64(optimized);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível carregar a foto do profissional.');
+    } finally {
+      setIsProcessingPhoto(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -197,7 +234,8 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
         colorHex,
         commissionPercent: pct,
         active,
-        availableOnline
+        availableOnline,
+        photoBase64
       });
       setIsFormOpen(false);
       setEditingProf(null);
@@ -308,14 +346,22 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                         }`}
                       >
                         <div
-                          className="w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-sm shrink-0 border-2"
+                          className="w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-sm shrink-0 border-2 overflow-hidden"
                           style={{
                             color,
                             borderColor: color,
                             backgroundColor: `${color}22`
                           }}
                         >
-                          {(prof.name.trim()[0] || 'P').toUpperCase()}
+                          {resolveBusinessLogoSrc(prof.photoBase64) ? (
+                            <img
+                              src={resolveBusinessLogoSrc(prof.photoBase64)}
+                              alt={prof.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            (prof.name.trim()[0] || 'P').toUpperCase()
+                          )}
                         </div>
 
                         <div className="flex-1 min-w-0">
@@ -374,6 +420,60 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
             </>
           ) : (
             <form noValidate onSubmit={handleSave} className="space-y-4">
+              {/* Foto opcional do profissional */}
+              <div className="p-3.5 rounded-2xl bg-[#F6F6F8] border border-[#D6D6DC]/80 flex items-center gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  disabled={isProcessingPhoto}
+                  className="w-14 h-14 rounded-full bg-white border-2 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer"
+                  style={{ borderColor: colorHex }}
+                  title="Foto do profissional (opcional)"
+                >
+                  {resolveBusinessLogoSrc(photoBase64) ? (
+                    <img
+                      src={resolveBusinessLogoSrc(photoBase64)}
+                      alt={name || 'Profissional'}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <Camera className="w-5 h-5 text-[#4A4A56]" />
+                  )}
+                </button>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <p className="text-xs font-bold text-[#0F0F12]">Foto do profissional (opcional)</p>
+                  <p className="text-[11px] text-[#4A4A56]">Exibida no agendamento online.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={isProcessingPhoto}
+                      onClick={() => photoInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-[#D6D6DC] text-[11px] font-bold text-[#0F0F12] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload className="w-3 h-3 text-[#FF7A1A]" />
+                      <span>{isProcessingPhoto ? 'Carregando...' : photoBase64 ? 'Alterar' : 'Escolher'}</span>
+                    </button>
+                    {photoBase64 && (
+                      <button
+                        type="button"
+                        onClick={() => setPhotoBase64('')}
+                        className="px-2.5 py-1 rounded-lg bg-[#FDE8E8] text-[#C62828] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleSelectPhoto}
+                    className="sr-only"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label
                   className={`block text-xs font-semibold mb-1 ${
@@ -546,7 +646,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
 
               <button
                 type="submit"
-                disabled={isSaving}
+                disabled={isSaving || isProcessingPhoto}
                 className="w-full min-h-[48px] py-3 rounded-2xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer disabled:opacity-50"
               >
                 {isSaving

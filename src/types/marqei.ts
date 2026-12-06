@@ -77,6 +77,9 @@ export interface ServiceItem {
   price: number;
   durationMinutes: number;
   duration?: number; // Compatibilidade legada Web
+  description?: string;
+  category?: string;
+  photoBase64?: string;
   ownerUid?: string;
   updatedAt?: number;
 }
@@ -133,6 +136,7 @@ export interface Professional {
   commissionPercent: number;
   active: boolean;
   availableOnline: boolean;
+  photoBase64?: string;
   createdAt: number;
   updatedAt: number;
   ownerUid?: string;
@@ -184,6 +188,52 @@ export interface PublicBusySlot {
   professionalId: string;
 }
 
+export interface PublicBookingService {
+  id: string;
+  name: string;
+  price: number;
+  durationMinutes: number;
+  description?: string;
+  category?: string;
+  photoDataUrl?: string;
+  imageDataUrl?: string;
+}
+
+export interface PublicBookingProfessional {
+  id: string;
+  name: string;
+  specialty?: string;
+  colorHex?: string;
+  photoDataUrl?: string;
+}
+
+export interface PublicBookingProfile {
+  slug: string;
+  ownerUid: string;
+  enabled: boolean;
+  businessName: string;
+  businessSubtitle: string;
+  workingDays: number[];
+  startHour: string;
+  endHour: string;
+  slotStepMinutes: number;
+  minAdvanceHours: number;
+  maxDaysAhead: number;
+  services: PublicBookingService[];
+  busySlots: PublicBusySlot[];
+  professionals: PublicBookingProfessional[];
+  primaryColorHex?: string;
+  secondaryColorHex?: string;
+  backgroundColorHex?: string;
+  logoDataUrl?: string;
+  coverPhotoDataUrl?: string;
+  address?: string;
+  whatsapp?: string;
+  instagram?: string;
+  galleryPhotos?: string[];
+  updatedAt?: number;
+}
+
 export interface ProfessionalCommissionSummary {
   professionalId: string;
   professionalName: string;
@@ -211,6 +261,15 @@ export interface BusinessSettings {
   notifyNewClient: boolean;
   notifyOnlineBookingRequest: boolean;
   businessLogoBase64?: string;
+  // Vitrine / Agendamento Público 2.0
+  primaryColorHex?: string;
+  secondaryColorHex?: string;
+  backgroundColorHex?: string;
+  coverPhotoBase64?: string;
+  businessAddress?: string;
+  businessWhatsapp?: string;
+  businessInstagram?: string;
+  galleryPhotosJson?: string;
   ownerUid?: string;
   updatedAt: number;
   // Agendamento por link (Plano Business)
@@ -235,6 +294,7 @@ export interface BusinessSettings {
 
 export type SubscriptionPlanType =
   | 'trial'
+  | 'business_trial'
   | 'mensal'
   | 'anual'
   | 'vitalicio'
@@ -246,7 +306,7 @@ export interface SubscriptionData {
   userId: string;
   userEmail: string;
   userName: string;
-  status: 'active' | 'trial' | 'expired' | 'pending' | 'suspended' | 'blocked';
+  status: 'active' | 'trial' | 'trial_business' | 'expired' | 'pending' | 'suspended' | 'blocked';
   planType: SubscriptionPlanType | string;
   trialStartDate: number;
   trialEndDate: number;

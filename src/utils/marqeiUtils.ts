@@ -14,6 +14,40 @@ import {
 
 export const DEFAULT_BOOKING_HOSTING_BASE_URL = 'https://marqeiagendamento.netlify.app';
 
+export const STOREFRONT_BRAND_PALETTE = [
+  '#FF7A1A',
+  '#18181D',
+  '#0F766E',
+  '#1D4ED8',
+  '#7C3AED',
+  '#BE185D',
+  '#B45309',
+  '#15803D'
+];
+
+export const STOREFRONT_BG_PALETTE = [
+  '#F6F6F9',
+  '#FAF6F0',
+  '#FDF2F4',
+  '#F0F8F5',
+  '#F5F3FF',
+  '#121218',
+  '#0F172A',
+  '#1F1218'
+];
+
+export const IMAGE_LIMITS = {
+  LOGO_MAX_SIZE: 256,
+  LOGO_MAX_BYTES: 90_000,
+  COVER_MAX_SIZE: 760,
+  COVER_MAX_BYTES: 60_000,
+  GALLERY_MAX_SIZE: 560,
+  GALLERY_MAX_BYTES: 45_000,
+  THUMBNAIL_MAX_SIZE: 320,
+  THUMBNAIL_MAX_BYTES: 26_000,
+  MAX_GALLERY_PHOTOS: 4
+} as const;
+
 export const PROFESSIONAL_PALETTE_HEX = [
   '#FF6B00',
   '#0284C7',
@@ -463,7 +497,8 @@ export function buildBookingUrl(slug: string, customBaseUrl = ''): string {
 export function computeFutureBusySlots(
   appointments: Appointment[],
   blockedTimes: BlockedTime[],
-  maxDaysAhead = 30
+  maxDaysAhead = 30,
+  pendingRequests: OnlineBookingRequest[] = []
 ): PublicBusySlot[] {
   const clampedDays = Math.min(90, Math.max(1, maxDaysAhead));
   const startDate = getTodayIsoDate();
@@ -502,9 +537,106 @@ export function computeFutureBusySlots(
     });
   }
 
+  const seenReqs = new Set<string>();
+  for (const req of pendingRequests) {
+    if (seenReqs.has(req.id) || req.status !== 'pendente') continue;
+    seenReqs.add(req.id);
+    if (!req.date || req.date < startDate || req.date > endDate) continue;
+    if (!isValidHourMinute(req.time || '')) continue;
+    slots.push({
+      date: req.date,
+      startTime: req.time.trim().slice(0, 5),
+      durationMinutes: Math.min(720, Math.max(5, Number(req.durationMinutes) || 30)),
+      professionalId: (req.professionalId || '').trim()
+    });
+  }
+
   return slots
     .sort((a, b) => `${a.date} ${a.startTime}`.localeCompare(`${b.date} ${b.startTime}`))
     .slice(0, 400);
+}
+
+export function normalizeOptionalHexColor(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const withHash = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  return /^#[0-9a-fA-F]{6}$/.test(withHash) ? withHash.toUpperCase() : '';
+}
+
+export function normalizeInstagramHandleOrUrl(raw?: string | null): string {
+  const trimmed = (raw || '').trim().slice(0, 80);
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const handle = trimmed.replace(/^@+/, '').replace(/\s+/g, '');
+  return handle ? `@${handle}` : '';
+}
+
+function estimateUtf8Bytes(value: unknown): number {
+  if (value === null || value === undefined) return 4;
+  if (typeof value === 'string') {
+    return typeof TextEncoder !== 'undefined'
+      ? new TextEncoder().encode(value).length + 2
+      : value.length * 2 + 2;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return 8;
+  if (Array.isArray(value)) {
+    return value.reduce((sum, item) => sum + estimateUtf8Bytes(item) + 8, 0);
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>).reduce(
+      (sum, [k, v]) => sum + k.length + estimateUtf8Bytes(v) + 16,
+      0
+    );
+  }
+  return 32;
+}
+
+export function fitPublicBookingPayloadToBudget<T extends Record<string, any>>(
+  payload: T,
+  maxBytes = 820_000
+): T {
+  if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
+
+  if (Array.isArray(payload.services)) {
+    (payload as Record<string, any>).services = payload.services.map((svc: any) => {
+      if (!svc || typeof svc !== 'object') return svc;
+      const copy = { ...svc };
+      delete copy.photoDataUrl;
+      delete copy.imageDataUrl;
+      return copy;
+    });
+    if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
+  }
+
+  if (Array.isArray(payload.professionals)) {
+    (payload as Record<string, any>).professionals = payload.professionals.map((prof: any) => {
+      if (!prof || typeof prof !== 'object') return prof;
+      const copy = { ...prof };
+      delete copy.photoDataUrl;
+      return copy;
+    });
+    if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
+  }
+
+  if (Array.isArray(payload.galleryPhotos)) {
+    const gallery = [...payload.galleryPhotos];
+    while (gallery.length > 0 && estimateUtf8Bytes({ ...payload, galleryPhotos: gallery }) > maxBytes) {
+      gallery.pop();
+    }
+    (payload as Record<string, any>).galleryPhotos = gallery;
+    if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
+  }
+
+  if (estimateUtf8Bytes(payload) > maxBytes) {
+    (payload as Record<string, any>).coverPhotoDataUrl = '';
+  }
+  if (estimateUtf8Bytes(payload) > maxBytes) {
+    (payload as Record<string, any>).logoDataUrl = '';
+  }
+
+  return payload;
 }
 
 export function buildApprovalWhatsAppUrl(
@@ -634,13 +766,32 @@ export function summarizeByProfessional(
 
 // ==================== SUBSCRIPTION / PLAN UTILS ====================
 export function isBusinessPlan(sub?: SubscriptionData | null): boolean {
-  return (sub?.planType || '').trim().toLowerCase().startsWith('business');
+  if (!sub) return false;
+  const plan = (sub.planType || '').trim().toLowerCase();
+  const status = (sub.status || '').trim().toLowerCase();
+  return plan.startsWith('business') || status === 'trial_business';
 }
 
 export function isSubscriptionActive(sub?: SubscriptionData | null): boolean {
   if (!sub) return false;
-  if (sub.status !== 'active') return false;
+  if ((sub.status || '').trim().toLowerCase() !== 'active') return false;
   return !sub.validUntil || sub.validUntil <= 0 || Date.now() <= sub.validUntil;
+}
+
+export function isBusinessTrialActive(sub?: SubscriptionData | null): boolean {
+  if (!sub) return false;
+  const s = (sub.status || '').trim().toLowerCase();
+  return s === 'trial_business' && (sub.trialEndDate || 0) > 0 && Date.now() <= (sub.trialEndDate || 0);
+}
+
+export function isStandardTrialActive(sub?: SubscriptionData | null): boolean {
+  if (!sub) return false;
+  const s = (sub.status || '').trim().toLowerCase();
+  return s === 'trial' && (sub.trialEndDate || 0) > 0 && Date.now() <= (sub.trialEndDate || 0);
+}
+
+export function isTrialActive(sub?: SubscriptionData | null): boolean {
+  return isStandardTrialActive(sub) || isBusinessTrialActive(sub);
 }
 
 export function isSubscriptionSuspended(sub?: SubscriptionData | null): boolean {
@@ -653,7 +804,9 @@ export function isSubscriptionExpired(sub?: SubscriptionData | null): boolean {
   const s = (sub.status || '').trim().toLowerCase();
   const now = Date.now();
   if (s === 'expired') return true;
-  if (s === 'trial') return (sub.trialEndDate || 0) > 0 && now > (sub.trialEndDate || 0);
+  if (s === 'trial' || s === 'trial_business') {
+    return (sub.trialEndDate || 0) > 0 && now > (sub.trialEndDate || 0);
+  }
   if (s === 'active') return (sub.validUntil || 0) > 0 && now > (sub.validUntil || 0);
   return false;
 }
@@ -669,7 +822,7 @@ export function isSubscriptionAccessAllowed(
   if (s === 'active') {
     return !sub.validUntil || sub.validUntil <= 0 || now <= sub.validUntil;
   }
-  if (s === 'trial') {
+  if (s === 'trial' || s === 'trial_business') {
     return (sub.trialEndDate || 0) > 0 && now <= (sub.trialEndDate || 0);
   }
   return false;
@@ -680,11 +833,18 @@ export function hasBusinessAccess(
   isAdmin = false
 ): boolean {
   if (isAdmin) return true;
-  return isSubscriptionActive(sub) && isBusinessPlan(sub);
+  return (isSubscriptionActive(sub) && isBusinessPlan(sub)) || isBusinessTrialActive(sub);
 }
 
-export function formatPlanName(planType?: string): string {
-  switch ((planType || '').trim().toLowerCase()) {
+export function formatPlanName(planType?: string, status?: string): string {
+  const cleanPlan = (planType || '').trim().toLowerCase();
+  const cleanStatus = (status || '').trim().toLowerCase();
+  if (cleanStatus === 'trial_business' && (cleanPlan === 'trial' || cleanPlan === 'business_trial' || !cleanPlan)) {
+    return 'Teste Business';
+  }
+  switch (cleanPlan) {
+    case 'business_trial':
+      return 'Teste Business';
     case 'business_mensal':
       return 'Business Mensal';
     case 'business_anual':
@@ -698,17 +858,41 @@ export function formatPlanName(planType?: string): string {
     case 'vitalicio':
       return 'Individual Vitalício';
     case 'trial':
-      return 'Teste Grátis';
+      return 'Teste Individual';
     default:
       return planType?.trim() || 'Individual';
   }
 }
 
 export function getRemainingTrialDays(sub?: SubscriptionData | null): number {
-  if (!sub || sub.status !== 'trial') return 0;
+  if (!sub) return 0;
+  const s = (sub.status || '').trim().toLowerCase();
+  if (s !== 'trial' && s !== 'trial_business') return 0;
   const diff = (sub.trialEndDate || 0) - Date.now();
   if (diff <= 0) return 0;
   return Math.ceil(diff / 86400000);
+}
+
+export function getRemainingActiveDays(sub?: SubscriptionData | null): number {
+  if (!sub) return 0;
+  if (!sub.validUntil || sub.validUntil <= 0) return 9999;
+  const diff = sub.validUntil - Date.now();
+  if (diff <= 0) return 0;
+  return Math.ceil(diff / 86400000);
+}
+
+export function getRemainingDays(sub?: SubscriptionData | null): number {
+  if (!sub) return 0;
+  if (isSubscriptionActive(sub)) return getRemainingActiveDays(sub);
+  if (isTrialActive(sub)) return getRemainingTrialDays(sub);
+  return 0;
+}
+
+export function isSubscriptionExpiringSoon(sub?: SubscriptionData | null, withinDays = 3): boolean {
+  if (!sub || isSubscriptionSuspended(sub) || isSubscriptionExpired(sub)) return false;
+  if (isSubscriptionActive(sub) && (!sub.validUntil || sub.validUntil <= 0)) return false;
+  const days = getRemainingDays(sub);
+  return days >= 1 && days <= withinDays;
 }
 
 // ==================== PIX EMV BR CODE GENERATOR (PixPayloadGenerator.kt) ====================
@@ -790,10 +974,55 @@ export function resolveBusinessLogoSrc(raw?: string | null): string {
   return `data:image/jpeg;base64,${trimmed}`;
 }
 
+export function toJpegDataUrl(rawOrDataUrl?: string | null, maxChars = 150_000): string {
+  const trimmed = (rawOrDataUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https:\/\//i.test(trimmed)) {
+    return trimmed.length <= maxChars ? trimmed : '';
+  }
+  const normalized = /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)
+    ? trimmed
+    : trimmed.startsWith('data:')
+    ? ''
+    : `data:image/jpeg;base64,${trimmed.replace(/\s+/g, '')}`;
+  if (!normalized || normalized.length > maxChars) return '';
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(normalized)
+    ? normalized
+    : '';
+}
+
+export function decodeGalleryJson(rawJson?: string | null): string[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const list: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.trim()) {
+        list.push(item.trim());
+        if (list.length >= IMAGE_LIMITS.MAX_GALLERY_PHOTOS) break;
+      }
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+export function encodeGalleryJson(photos: string[]): string {
+  const clean = photos
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS);
+  if (clean.length === 0) return '';
+  return JSON.stringify(clean);
+}
+
 export async function compressImageFileToBase64(
   file: File,
   maxSize = 320,
-  quality = 0.8
+  quality = 0.8,
+  maxEncodedBytes = 90_000
 ): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Selecione um arquivo de imagem válido (PNG, JPG ou WebP).');
@@ -811,25 +1040,43 @@ export async function compressImageFileToBase64(
           throw new Error('Não foi possível ler as dimensões da imagem.');
         }
 
-        const scale = Math.min(1, maxSize / Math.max(srcW, srcH));
-        const dstW = Math.max(1, Math.round(srcW * scale));
-        const dstH = Math.max(1, Math.round(srcH * scale));
+        let currentMax = maxSize;
+        let resultBase64 = '';
+        const qualitySteps = Array.from(new Set([quality, 0.72, 0.6, 0.48, 0.36]));
 
-        const canvas = document.createElement('canvas');
-        canvas.width = dstW;
-        canvas.height = dstH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          throw new Error('Falha ao processar imagem no navegador.');
+        for (let dimTry = 0; dimTry < 3; dimTry++) {
+          const scale = Math.min(1, currentMax / Math.max(srcW, srcH));
+          const dstW = Math.max(1, Math.round(srcW * scale));
+          const dstH = Math.max(1, Math.round(srcH * scale));
+
+          const canvas = document.createElement('canvas');
+          canvas.width = dstW;
+          canvas.height = dstH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Falha ao processar imagem no navegador.');
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, dstW, dstH);
+          ctx.drawImage(img, 0, 0, dstW, dstH);
+
+          for (const q of qualitySteps) {
+            const dataUrl = canvas.toDataURL('image/jpeg', q);
+            const commaIdx = dataUrl.indexOf(',');
+            const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            resultBase64 = rawBase64;
+            if (rawBase64.length <= maxEncodedBytes) {
+              resolve(rawBase64);
+              return;
+            }
+          }
+          currentMax = Math.max(160, Math.round(currentMax * 0.78));
         }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, dstW, dstH);
-        ctx.drawImage(img, 0, 0, dstW, dstH);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        const commaIdx = dataUrl.indexOf(',');
-        const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-        resolve(rawBase64);
+        if (resultBase64.length > maxEncodedBytes) {
+          throw new Error('Imagem muito pesada mesmo após compressão. Escolha outra menor.');
+        }
+        resolve(resultBase64);
       } catch (err) {
         reject(err);
       } finally {

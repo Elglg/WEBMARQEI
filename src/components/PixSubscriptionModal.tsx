@@ -15,7 +15,9 @@ import {
   formatPlanName,
   generatePixPayload,
   getRemainingTrialDays,
-  isSubscriptionActive
+  isBusinessTrialActive,
+  isSubscriptionActive,
+  isTrialActive
 } from '../utils/marqeiUtils';
 
 interface PixSubscriptionModalProps {
@@ -83,6 +85,8 @@ export const PixSubscriptionModal: React.FC<PixSubscriptionModalProps> = ({
 
   const remainingTrial = getRemainingTrialDays(subscription);
   const activeSub = isSubscriptionActive(subscription);
+  const activeTrial = isTrialActive(subscription);
+  const businessTrial = isBusinessTrialActive(subscription);
   const cleanWa = (appConfig.supportWhatsApp || '').replace(/\D/g, '');
   const whatsAppProofUrl = cleanWa
     ? `https://api.whatsapp.com/send?phone=${cleanWa}&text=${encodeURIComponent(
@@ -140,14 +144,18 @@ export const PixSubscriptionModal: React.FC<PixSubscriptionModalProps> = ({
             className={`p-3.5 rounded-2xl border text-xs ${
               activeSub
                 ? 'bg-[#E5F7EC] border-[#0F7838]/30 text-[#094820]'
+                : businessTrial
+                ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1E3A8A]'
                 : 'bg-[#FFF0E2] border-[#FF7A1A]/30 text-[#8A3400]'
             }`}
           >
             <p className="font-bold">
-              Plano atual: {formatPlanName(subscription.planType)} ·{' '}
+              Plano atual: {formatPlanName(subscription.planType, subscription.status)} ·{' '}
               {activeSub
                 ? 'Ativo'
-                : subscription.status === 'trial'
+                : businessTrial
+                ? `Teste Business · ${remainingTrial} dia(s) restante(s)`
+                : activeTrial
                 ? `${remainingTrial} dia(s) de teste`
                 : 'Pendente de ativação'}
             </p>

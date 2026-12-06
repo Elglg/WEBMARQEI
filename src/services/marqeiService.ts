@@ -1,4 +1,5 @@
 import {
+  addDoc,
   collection,
   doc,
   setDoc,
@@ -7,6 +8,7 @@ import {
   onSnapshot,
   query,
   getDoc,
+  getDocFromServer,
   getDocs,
   where,
   serverTimestamp,
@@ -21,6 +23,7 @@ import {
   OnlineBookingRequest,
   Product,
   Professional,
+  PublicBookingProfile,
   ServiceItem,
   StaffWorkspaceLink,
   SubscriptionData,
@@ -30,12 +33,18 @@ import {
 } from '../types/marqei';
 import {
   computeFutureBusySlots,
+  decodeGalleryJson,
   encodeAppointmentServices,
+  fitPublicBookingPayloadToBudget,
+  IMAGE_LIMITS,
   isValidHourMinute,
   isValidSlug,
+  normalizeInstagramHandleOrUrl,
+  normalizeOptionalHexColor,
   parseWorkingDays,
   resolveAppointmentServices,
-  sanitizeSlug
+  sanitizeSlug,
+  toJpegDataUrl
 } from '../utils/marqeiUtils';
 
 export const KAROL_PROTECTED_UID = 'm2w9OYKAH9VrWJnHeDxtGQYSLal2';
@@ -472,6 +481,9 @@ export class MarqeiService {
             price: Number(raw.price) || 0,
             durationMinutes: dur,
             duration: dur,
+            description: String(raw.description || ''),
+            category: String(raw.category || ''),
+            photoBase64: String(raw.photoBase64 || ''),
             ownerUid: String(raw.ownerUid || userId),
             updatedAt: Number(raw.updatedAt || 0)
           });
@@ -487,10 +499,18 @@ export class MarqeiService {
 
   public static async saveService(
     userId: string,
-    serviceData: { id?: string; name: string; price: number; durationMinutes?: number }
+    serviceData: {
+      id?: string;
+      name: string;
+      price: number;
+      durationMinutes?: number;
+      description?: string;
+      category?: string;
+      photoBase64?: string;
+    }
   ): Promise<ServiceItem> {
     const id = serviceData.id || this.generateUUID();
-    const dur = Math.max(5, Number(serviceData.durationMinutes) || 30);
+    const dur = Math.max(5, Math.min(720, Number(serviceData.durationMinutes) || 30));
     const now = Date.now();
     const item: ServiceItem = {
       id,
@@ -498,6 +518,9 @@ export class MarqeiService {
       price: Number(serviceData.price) || 0,
       durationMinutes: dur,
       duration: dur,
+      description: (serviceData.description || '').trim().slice(0, 240),
+      category: (serviceData.category || '').trim().slice(0, 40),
+      photoBase64: (serviceData.photoBase64 || '').trim(),
       ownerUid: userId,
       updatedAt: now
     };
@@ -513,6 +536,9 @@ export class MarqeiService {
           name: item.name,
           price: item.price,
           durationMinutes: item.durationMinutes,
+          description: item.description || '',
+          category: item.category || '',
+          photoBase64: item.photoBase64 || '',
           ownerUid: userId,
           updatedAt: now
         },
@@ -828,6 +854,14 @@ export class MarqeiService {
         notifyNewClient: raw.notifyNewClient ?? true,
         notifyOnlineBookingRequest: raw.notifyOnlineBookingRequest ?? true,
         businessLogoBase64: String(raw.businessLogoBase64 || ''),
+        primaryColorHex: normalizeOptionalHexColor(raw.primaryColorHex),
+        secondaryColorHex: normalizeOptionalHexColor(raw.secondaryColorHex),
+        backgroundColorHex: normalizeOptionalHexColor(raw.backgroundColorHex),
+        coverPhotoBase64: String(raw.coverPhotoBase64 || ''),
+        businessAddress: String(raw.businessAddress || ''),
+        businessWhatsapp: String(raw.businessWhatsapp || ''),
+        businessInstagram: String(raw.businessInstagram || ''),
+        galleryPhotosJson: String(raw.galleryPhotosJson || ''),
         ownerUid: String(raw.ownerUid || userId),
         updatedAt: Number(raw.updatedAt || 0),
         onlineBookingEnabled: Boolean(raw.onlineBookingEnabled),
@@ -905,6 +939,14 @@ export class MarqeiService {
 
     const payload = {
       ...settings,
+      primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
+      secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
+      backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
+      coverPhotoBase64: settings.coverPhotoBase64 || '',
+      businessAddress: (settings.businessAddress || '').trim().slice(0, 160),
+      businessWhatsapp: (settings.businessWhatsapp || '').trim().slice(0, 32),
+      businessInstagram: normalizeInstagramHandleOrUrl(settings.businessInstagram),
+      galleryPhotosJson: settings.galleryPhotosJson || '',
       onlineBookingEnabled:
         hasBusinessAccess === false ? false : Boolean(settings.onlineBookingEnabled),
       id: 1,
@@ -939,6 +981,7 @@ export class MarqeiService {
             commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
             active: raw.active !== undefined ? Boolean(raw.active) : true,
             availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+            photoBase64: String(raw.photoBase64 || ''),
             createdAt,
             updatedAt: Number(raw.updatedAt) || createdAt,
             ownerUid: String(raw.ownerUid || userId)
@@ -975,6 +1018,7 @@ export class MarqeiService {
       commissionPercent: Math.min(100, Math.max(0, Number(profData.commissionPercent) || 0)),
       active: profData.active !== undefined ? Boolean(profData.active) : true,
       availableOnline: profData.availableOnline !== undefined ? Boolean(profData.availableOnline) : true,
+      photoBase64: (profData.photoBase64 || '').trim(),
       createdAt: profData.createdAt || now,
       updatedAt: now,
       ownerUid: userId
@@ -1384,6 +1428,7 @@ export class MarqeiService {
             commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent ?? link.commissionPercent) || 0)),
             active,
             availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+            photoBase64: String(raw.photoBase64 || ''),
             createdAt: Number(raw.createdAt) || 0,
             updatedAt: Number(raw.updatedAt) || 0,
             ownerUid: link.ownerUid
@@ -1410,7 +1455,8 @@ export class MarqeiService {
     services: ServiceItem[],
     appointments: Appointment[],
     blockedTimes: BlockedTime[],
-    professionals: Professional[]
+    professionals: Professional[],
+    pendingRequests: OnlineBookingRequest[] = []
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
@@ -1424,35 +1470,52 @@ export class MarqeiService {
       ? services
           .filter((s) => s.name.trim().length > 0)
           .slice(0, 50)
-          .map((s) => ({
-            id: s.id,
-            name: s.name.trim().slice(0, 100),
-            price: Math.max(0, Number(s.price) || 0),
-            durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
-          }))
+          .map((s) => {
+            const entry: Record<string, any> = {
+              id: s.id,
+              name: s.name.trim().slice(0, 100),
+              price: Math.max(0, Number(s.price) || 0),
+              durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
+            };
+            const desc = (s.description || '').trim().slice(0, 240);
+            if (desc) entry.description = desc;
+            const cat = (s.category || '').trim().slice(0, 40);
+            if (cat) entry.category = cat;
+            const photoUrl = toJpegDataUrl(s.photoBase64, 80_000);
+            if (photoUrl) entry.photoDataUrl = photoUrl;
+            return entry;
+          })
       : [];
 
     const busySlotsPayload = enabled
-      ? computeFutureBusySlots(appointments, blockedTimes, settings.bookingMaxDaysAhead || 30).map(
-          (slot) => ({
-            date: slot.date,
-            startTime: slot.startTime,
-            durationMinutes: slot.durationMinutes,
-            professionalId: slot.professionalId
-          })
-        )
+      ? computeFutureBusySlots(
+          appointments,
+          blockedTimes,
+          settings.bookingMaxDaysAhead || 30,
+          pendingRequests
+        ).map((slot) => ({
+          date: slot.date,
+          startTime: slot.startTime,
+          durationMinutes: slot.durationMinutes,
+          professionalId: slot.professionalId
+        }))
       : [];
 
     const professionalsPayload = enabled
       ? professionals
           .filter((p) => p.active && p.availableOnline)
           .slice(0, 50)
-          .map((p) => ({
-            id: p.id,
-            name: p.name.trim().slice(0, 80),
-            specialty: p.specialty.trim().slice(0, 80),
-            colorHex: (p.colorHex || '#FF6B00').trim().slice(0, 16)
-          }))
+          .map((p) => {
+            const entry: Record<string, any> = {
+              id: p.id,
+              name: p.name.trim().slice(0, 80),
+              specialty: p.specialty.trim().slice(0, 80),
+              colorHex: (p.colorHex || '#FF6B00').trim().slice(0, 16)
+            };
+            const photoUrl = toJpegDataUrl(p.photoBase64, 80_000);
+            if (photoUrl) entry.photoDataUrl = photoUrl;
+            return entry;
+          })
       : [];
 
     const startHour = isValidHourMinute(settings.bookingStartHour || '')
@@ -1462,12 +1525,19 @@ export class MarqeiService {
       ? settings.bookingEndHour.trim()
       : '19:00';
 
-    const payload = {
+    const galleryDataUrls = enabled
+      ? decodeGalleryJson(settings.galleryPhotosJson)
+          .map((raw) => toJpegDataUrl(raw, 135_000))
+          .filter(Boolean)
+          .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
+      : [];
+
+    const payload: Record<string, any> = {
       slug: cleanSlug,
       ownerUid: userId,
       enabled,
       businessName: (settings.businessName || 'Meu Negócio').trim().slice(0, 80) || 'Meu Negócio',
-      businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 140),
+      businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 500),
       workingDays: parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'),
       startHour,
       endHour,
@@ -1477,8 +1547,19 @@ export class MarqeiService {
       services: servicesPayload,
       busySlots: busySlotsPayload,
       professionals: professionalsPayload,
+      primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
+      secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
+      backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
+      logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 155_000) : '',
+      coverPhotoDataUrl: enabled ? toJpegDataUrl(settings.coverPhotoBase64, 175_000) : '',
+      address: enabled ? (settings.businessAddress || '').trim().slice(0, 160) : '',
+      whatsapp: enabled ? (settings.businessWhatsapp || '').trim().slice(0, 32) : '',
+      instagram: enabled ? normalizeInstagramHandleOrUrl(settings.businessInstagram) : '',
+      galleryPhotos: galleryDataUrls,
       updatedAt: serverTimestamp()
     };
+
+    fitPublicBookingPayloadToBudget(payload);
 
     try {
       await setDoc(doc(db, 'public_booking', cleanSlug), payload);
@@ -1494,7 +1575,8 @@ export class MarqeiService {
     services: ServiceItem[],
     appointments: Appointment[],
     blockedTimes: BlockedTime[],
-    professionals: Professional[]
+    professionals: Professional[],
+    pendingRequests: OnlineBookingRequest[] = []
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     await this.syncPublicBookingMirror(
@@ -1503,7 +1585,8 @@ export class MarqeiService {
       services,
       appointments,
       blockedTimes,
-      professionals
+      professionals,
+      pendingRequests
     );
     const cleanOld = sanitizeSlug(oldSlug);
     const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
@@ -1517,6 +1600,183 @@ export class MarqeiService {
         }
       }
     }
+  }
+
+  public static subscribeToPublicBookingBySlug(
+    slug: string,
+    callbacks: {
+      onData: (profile: PublicBookingProfile | null, reason?: 'missing' | 'disabled') => void;
+      onError?: (err: unknown) => void;
+    }
+  ) {
+    const cleanSlug = sanitizeSlug(slug || '');
+    if (!isValidSlug(cleanSlug)) {
+      callbacks.onData(null, 'missing');
+      return () => {};
+    }
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) {
+      callbacks.onError?.(new Error('Firebase não configurado.'));
+      return () => {};
+    }
+
+    const docRef = doc(db, 'public_booking', cleanSlug);
+    const parseDoc = (raw: Record<string, any> | undefined): PublicBookingProfile | null => {
+      if (!raw) return null;
+      return {
+        slug: String(raw.slug || cleanSlug),
+        ownerUid: String(raw.ownerUid || ''),
+        enabled: Boolean(raw.enabled),
+        businessName: String(raw.businessName || 'Estabelecimento'),
+        businessSubtitle: String(raw.businessSubtitle || ''),
+        workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
+        startHour: String(raw.startHour || '08:00'),
+        endHour: String(raw.endHour || '19:00'),
+        slotStepMinutes: Number(raw.slotStepMinutes) || 30,
+        minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
+        maxDaysAhead: Number(raw.maxDaysAhead) || 30,
+        services: Array.isArray(raw.services) ? raw.services : [],
+        busySlots: Array.isArray(raw.busySlots) ? raw.busySlots : [],
+        professionals: Array.isArray(raw.professionals) ? raw.professionals : [],
+        primaryColorHex: String(raw.primaryColorHex || ''),
+        secondaryColorHex: String(raw.secondaryColorHex || ''),
+        backgroundColorHex: String(raw.backgroundColorHex || ''),
+        logoDataUrl: String(raw.logoDataUrl || ''),
+        coverPhotoDataUrl: String(raw.coverPhotoDataUrl || ''),
+        address: String(raw.address || ''),
+        whatsapp: String(raw.whatsapp || ''),
+        instagram: String(raw.instagram || ''),
+        galleryPhotos: Array.isArray(raw.galleryPhotos) ? raw.galleryPhotos : [],
+        updatedAt:
+          raw.updatedAt instanceof Timestamp
+            ? raw.updatedAt.toMillis()
+            : Number(raw.updatedAt) || Date.now()
+      };
+    };
+
+    getDocFromServer(docRef)
+      .then((snap) => {
+        if (!snap.exists()) {
+          callbacks.onData(null, 'missing');
+          return;
+        }
+        const parsed = parseDoc(snap.data() as Record<string, any>);
+        if (!parsed || !parsed.enabled) {
+          callbacks.onData(parsed, 'disabled');
+          return;
+        }
+        callbacks.onData(parsed);
+      })
+      .catch(() => {
+        // Fallback to realtime listener below
+      });
+
+    return onSnapshot(
+      docRef,
+      (snap) => {
+        if (!snap.exists()) {
+          callbacks.onData(null, 'missing');
+          return;
+        }
+        const parsed = parseDoc(snap.data() as Record<string, any>);
+        if (!parsed || !parsed.enabled) {
+          callbacks.onData(parsed, 'disabled');
+          return;
+        }
+        callbacks.onData(parsed);
+      },
+      (err) => {
+        callbacks.onError?.(err);
+      }
+    );
+  }
+
+  public static async getPublicBookingOnceFromServer(slug: string): Promise<PublicBookingProfile | null> {
+    const cleanSlug = sanitizeSlug(slug || '');
+    if (!isValidSlug(cleanSlug)) return null;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return null;
+
+    const docRef = doc(db, 'public_booking', cleanSlug);
+    const snap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+    if (!snap.exists()) return null;
+    const raw = snap.data() as Record<string, any>;
+    return {
+      slug: String(raw.slug || cleanSlug),
+      ownerUid: String(raw.ownerUid || ''),
+      enabled: Boolean(raw.enabled),
+      businessName: String(raw.businessName || 'Estabelecimento'),
+      businessSubtitle: String(raw.businessSubtitle || ''),
+      workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
+      startHour: String(raw.startHour || '08:00'),
+      endHour: String(raw.endHour || '19:00'),
+      slotStepMinutes: Number(raw.slotStepMinutes) || 30,
+      minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
+      maxDaysAhead: Number(raw.maxDaysAhead) || 30,
+      services: Array.isArray(raw.services) ? raw.services : [],
+      busySlots: Array.isArray(raw.busySlots) ? raw.busySlots : [],
+      professionals: Array.isArray(raw.professionals) ? raw.professionals : [],
+      primaryColorHex: String(raw.primaryColorHex || ''),
+      secondaryColorHex: String(raw.secondaryColorHex || ''),
+      backgroundColorHex: String(raw.backgroundColorHex || ''),
+      logoDataUrl: String(raw.logoDataUrl || ''),
+      coverPhotoDataUrl: String(raw.coverPhotoDataUrl || ''),
+      address: String(raw.address || ''),
+      whatsapp: String(raw.whatsapp || ''),
+      instagram: String(raw.instagram || ''),
+      galleryPhotos: Array.isArray(raw.galleryPhotos) ? raw.galleryPhotos : [],
+      updatedAt:
+        raw.updatedAt instanceof Timestamp
+          ? raw.updatedAt.toMillis()
+          : Number(raw.updatedAt) || Date.now()
+    };
+  }
+
+  public static async submitPublicBookingRequest(
+    slug: string,
+    payload: {
+      slug: string;
+      ownerUid: string;
+      clientName: string;
+      clientPhone: string;
+      serviceId: string;
+      serviceName: string;
+      servicePrice: number;
+      durationMinutes: number;
+      services: Array<{ serviceId: string; name: string; price: number; durationMinutes: number }>;
+      date: string;
+      time: string;
+      notes: string;
+      status: 'pendente';
+      source: 'web_link';
+      professionalId?: string;
+      professionalName?: string;
+    }
+  ): Promise<string> {
+    const cleanSlug = sanitizeSlug(slug || '');
+    if (!isValidSlug(cleanSlug)) {
+      throw new Error('Link de agendamento inválido.');
+    }
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) {
+      throw new Error('Conexão indisponível no momento.');
+    }
+
+    const body: Record<string, any> = {
+      ...payload,
+      slug: cleanSlug,
+      status: 'pendente',
+      source: 'web_link',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (!body.professionalId) {
+      delete body.professionalId;
+      delete body.professionalName;
+    }
+
+    const docRef = await addDoc(collection(db, 'public_booking', cleanSlug, 'requests'), body);
+    return docRef.id;
   }
 
   public static subscribeToOnlineBookingRequests(
@@ -1851,6 +2111,142 @@ export class MarqeiService {
     }
 
     await setDoc(doc(db, 'subscriptions', targetUserId), payload, { merge: true });
+  }
+
+  public static async adminGrantPlanAccess(
+    targetUserId: string,
+    params: {
+      tier: 'individual' | 'business';
+      isTrial: boolean;
+      days: number | null;
+      isLifetime: boolean;
+      notes?: string;
+    }
+  ): Promise<void> {
+    if (!targetUserId || targetUserId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const now = Date.now();
+    const cleanTier = params.tier === 'business' ? 'business' : 'individual';
+    const cleanNotes = (params.notes || '').trim();
+
+    if (params.isTrial) {
+      const clampedDays = Math.min(3650, Math.max(1, Math.round(Number(params.days) || 7)));
+      const isBusiness = cleanTier === 'business';
+      const status: SubscriptionData['status'] = isBusiness ? 'trial_business' : 'trial';
+      const planType = isBusiness ? 'business_trial' : 'trial';
+      const defaultNote = `${isBusiness ? 'Teste Business' : 'Teste Individual'} (${clampedDays}d) liberado pelo Dono`;
+      await setDoc(
+        doc(db, 'subscriptions', targetUserId),
+        {
+          status,
+          planType,
+          trialStartDate: now,
+          trialEndDate: now + clampedDays * 86400000,
+          validUntil: 0,
+          paymentReported: false,
+          notes: cleanNotes || defaultNote,
+          updatedAt: now
+        },
+        { merge: true }
+      );
+      return;
+    }
+
+    if (params.isLifetime) {
+      const planType = cleanTier === 'business' ? 'business_vitalicio' : 'vitalicio';
+      await setDoc(
+        doc(db, 'subscriptions', targetUserId),
+        {
+          status: 'active',
+          planType,
+          validUntil: 0,
+          trialEndDate: 0,
+          paymentReported: false,
+          notes:
+            cleanNotes ||
+            `Plano ${cleanTier === 'business' ? 'Business' : 'Individual'} Vitalício liberado pelo Dono`,
+          updatedAt: now
+        },
+        { merge: true }
+      );
+      return;
+    }
+
+    const clampedDays = Math.min(3650, Math.max(1, Math.round(Number(params.days) || 30)));
+    const planType =
+      cleanTier === 'business'
+        ? clampedDays >= 365
+          ? 'business_anual'
+          : 'business_mensal'
+        : clampedDays >= 365
+        ? 'anual'
+        : 'mensal';
+
+    await setDoc(
+      doc(db, 'subscriptions', targetUserId),
+      {
+        status: 'active',
+        planType,
+        validUntil: now + clampedDays * 86400000,
+        trialEndDate: 0,
+        paymentReported: false,
+        notes:
+          cleanNotes ||
+          `Plano ${cleanTier === 'business' ? 'Business' : 'Individual'} (${clampedDays}d) liberado pelo Dono`,
+        updatedAt: now
+      },
+      { merge: true }
+    );
+  }
+
+  public static async adminSuspendSubscription(
+    targetUserId: string,
+    notes = 'Acesso suspenso pelo administrador'
+  ): Promise<void> {
+    if (!targetUserId || targetUserId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    await setDoc(
+      doc(db, 'subscriptions', targetUserId),
+      {
+        status: 'suspended',
+        validUntil: 0,
+        trialEndDate: 0,
+        paymentReported: false,
+        notes: notes.trim() || 'Acesso suspenso pelo administrador',
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+  }
+
+  public static async adminUpdateSubscriptionNotes(
+    targetUserId: string,
+    notes: string
+  ): Promise<void> {
+    if (!targetUserId || targetUserId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    await setDoc(
+      doc(db, 'subscriptions', targetUserId),
+      {
+        notes: notes.trim(),
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+  }
+
+  public static async adminDeleteSubscriptionRecord(targetUserId: string): Promise<void> {
+    if (!targetUserId || targetUserId === KAROL_PROTECTED_UID) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    await deleteDoc(doc(db, 'subscriptions', targetUserId));
   }
 
   public static subscribeToAppConfig(onData: (config: AppConfigPayment) => void) {

@@ -13,6 +13,7 @@ interface MobileHeaderProps {
   canToggleRole: boolean;
   isAdmin?: boolean;
   trialDaysRemaining?: number | null;
+  isBusinessTrial?: boolean;
   pendingOnlineRequestsCount?: number;
   staffWorkspaceCount?: number;
   onSwitchToStaffMode?: () => void;
@@ -36,6 +37,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   canToggleRole,
   isAdmin = false,
   trialDaysRemaining = null,
+  isBusinessTrial = false,
   pendingOnlineRequestsCount = 0,
   staffWorkspaceCount = 0,
   onSwitchToStaffMode,
@@ -108,10 +110,14 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
             <button
               type="button"
               onClick={onOpenPix}
-              className="px-2.5 h-9 rounded-xl bg-[#FFF0E2] hover:bg-[#ffe4cc] border border-[#FF7A1A]/40 text-[#D95500] text-xs font-bold transition cursor-pointer tabular-nums"
+              className={`px-2.5 h-9 rounded-xl border text-xs font-bold transition cursor-pointer tabular-nums ${
+                isBusinessTrial
+                  ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE] border-[#93C5FD] text-[#1D4ED8]'
+                  : 'bg-[#FFF0E2] hover:bg-[#ffe4cc] border-[#FF7A1A]/40 text-[#D95500]'
+              }`}
               title="Assinar MARQEI via Pix"
             >
-              {trialDaysRemaining}d teste
+              {isBusinessTrial ? `Teste Business · ${trialDaysRemaining}d` : `${trialDaysRemaining}d teste`}
             </button>
           )}
 

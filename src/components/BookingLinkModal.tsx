@@ -7,7 +7,8 @@ import {
   ExternalLink,
   RefreshCw,
   BellRing,
-  ChevronRight
+  ChevronRight,
+  Palette
 } from 'lucide-react';
 import { ErrorPopupToast } from './ErrorPopupToast';
 import { BusinessSettings } from '../types/marqei';
@@ -42,6 +43,7 @@ interface BookingLinkModalProps {
   }) => Promise<void>;
   onRotateSlug: (newSlug: string) => Promise<void>;
   onLinkShared?: () => void;
+  onOpenEditBusiness?: () => void;
 }
 
 const WEEK_DAYS = [
@@ -63,7 +65,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   onOpenRequests,
   onSaveConfig,
   onRotateSlug,
-  onLinkShared
+  onLinkShared,
+  onOpenEditBusiness
 }) => {
   const [enabled, setEnabled] = useState(false);
   const [slugText, setSlugText] = useState('');
@@ -295,6 +298,28 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
               )}
             </div>
           </div>
+
+          {onOpenEditBusiness && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenEditBusiness();
+              }}
+              className="w-full p-3.5 rounded-2xl bg-[#FFF0E2]/70 hover:bg-[#FFF0E2] border border-[#FF7A1A]/40 flex items-center justify-between gap-3 text-left transition cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Palette className="w-4 h-4 text-[#D95500] shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-[#0F0F12]">Personalizar vitrine do link</p>
+                  <p className="text-[11px] text-[#4A4A56] truncate">
+                    Cores, foto de capa, galeria de fotos e endereço no Google Maps
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-[#D95500] shrink-0" />
+            </button>
+          )}
 
           {/* Slug */}
           <div>
