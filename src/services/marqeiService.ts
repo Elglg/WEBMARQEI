@@ -1,5 +1,4 @@
 import {
-  addDoc,
   collection,
   doc,
   setDoc,
@@ -20,6 +19,7 @@ import {
   BlockedTime,
   BusinessSettings,
   Client,
+  DayScheduleWindow,
   OnlineBookingRequest,
   Product,
   Professional,
@@ -32,20 +32,51 @@ import {
   AppConfigPayment
 } from '../types/marqei';
 import {
+  buildPublicDayHoursPayload,
   computeFutureBusySlots,
   decodeGalleryJson,
   encodeAppointmentServices,
+  encodeDayHoursJson,
   fitPublicBookingPayloadToBudget,
   IMAGE_LIMITS,
   isValidHourMinute,
   isValidSlug,
   normalizeInstagramHandleOrUrl,
   normalizeOptionalHexColor,
+  parseDayHoursJson,
+  parseTimeMinutes,
   parseWorkingDays,
   resolveAppointmentServices,
   sanitizeSlug,
   toJpegDataUrl
 } from '../utils/marqeiUtils';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage = 'Tempo limite excedido na conexão.'): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<T>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId !== null) clearTimeout(timerId);
+  });
+}
+
+function parsePublicDayHoursMap(raw: unknown): Record<string, DayScheduleWindow> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, DayScheduleWindow> = {};
+  let hasAny = false;
+  for (let day = 1; day <= 7; day++) {
+    const entry = (raw as Record<string, any>)[String(day)];
+    if (!entry || typeof entry !== 'object') continue;
+    const s = String(entry.startHour || '').trim();
+    const e = String(entry.endHour || '').trim();
+    if (isValidHourMinute(s) && isValidHourMinute(e) && parseTimeMinutes(e) > parseTimeMinutes(s)) {
+      out[String(day)] = { startHour: s, endHour: e };
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : undefined;
+}
 
 export const KAROL_PROTECTED_UID = 'm2w9OYKAH9VrWJnHeDxtGQYSLal2';
 
@@ -80,6 +111,27 @@ function normalizeDateIso(rawDate: any, fallbackTimestamp?: number): string {
 }
 
 export class MarqeiService {
+  private static mirrorSyncChains = new Map<string, Promise<void>>();
+
+  private static enqueueMirrorSync(lockKey: string, task: () => Promise<void>): Promise<void> {
+    const prev = this.mirrorSyncChains.get(lockKey) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    const cleanup = next.then(
+      () => {
+        if (this.mirrorSyncChains.get(lockKey) === cleanup) {
+          this.mirrorSyncChains.delete(lockKey);
+        }
+      },
+      () => {
+        if (this.mirrorSyncChains.get(lockKey) === cleanup) {
+          this.mirrorSyncChains.delete(lockKey);
+        }
+      }
+    );
+    this.mirrorSyncChains.set(lockKey, cleanup);
+    return next;
+  }
+
   private static getDb() {
     const { db, isConfigured } = initializeMarqeiFirebase();
     return { db, isConfigured };
@@ -464,35 +516,47 @@ export class MarqeiService {
   }
 
   // ==================== SERVICES ====================
-  public static subscribeToServices(userId: string, onData: (services: ServiceItem[]) => void) {
+  public static subscribeToServices(
+    userId: string,
+    onData: (services: ServiceItem[]) => void,
+    onError?: (error: unknown) => void
+  ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
     try {
       const collRef = collection(db, 'users', userId, 'services');
-      return onSnapshot(collRef, (snapshot) => {
-        const list: ServiceItem[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as Record<string, any>;
-          const dur = Number(raw.durationMinutes ?? raw.duration ?? 30) || 30;
-          list.push({
-            id: docSnap.id,
-            name: String(raw.name || ''),
-            price: Number(raw.price) || 0,
-            durationMinutes: dur,
-            duration: dur,
-            description: String(raw.description || ''),
-            category: String(raw.category || ''),
-            photoBase64: String(raw.photoBase64 || ''),
-            ownerUid: String(raw.ownerUid || userId),
-            updatedAt: Number(raw.updatedAt || 0)
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: ServiceItem[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const dur = Number(raw.durationMinutes ?? raw.duration ?? 30) || 30;
+            list.push({
+              id: docSnap.id,
+              name: String(raw.name || ''),
+              price: Number(raw.price) || 0,
+              durationMinutes: dur,
+              duration: dur,
+              description: String(raw.description || ''),
+              category: String(raw.category || ''),
+              photoBase64: String(raw.photoBase64 || ''),
+              ownerUid: String(raw.ownerUid || userId),
+              updatedAt: Number(raw.updatedAt || 0)
+            });
           });
-        });
-        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-        onData(list);
-      });
+          list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar serviços:', err);
+          if (onError) onError(err);
+        }
+      );
     } catch (e) {
       console.warn('Erro ao escutar serviços:', e);
+      if (onError) onError(e);
       return () => {};
     }
   }
@@ -743,33 +807,42 @@ export class MarqeiService {
   // ==================== BLOCKED TIMES ====================
   public static subscribeToBlockedTimes(
     userId: string,
-    onData: (blockedTimes: BlockedTime[]) => void
+    onData: (blockedTimes: BlockedTime[]) => void,
+    onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
     try {
       const collRef = collection(db, 'users', userId, 'blocked_times');
-      return onSnapshot(collRef, (snapshot) => {
-        const list: BlockedTime[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as Record<string, any>;
-          const createdAt = Number(raw.createdAt) || Date.now();
-          list.push({
-            id: docSnap.id,
-            date: String(raw.date || ''),
-            startTime: String(raw.startTime || raw.start || '12:00'),
-            endTime: String(raw.endTime || raw.end || '13:00'),
-            reason: String(raw.reason || 'Horário bloqueado'),
-            createdAt,
-            updatedAt: Number(raw.updatedAt) || createdAt,
-            ownerUid: String(raw.ownerUid || userId)
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: BlockedTime[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const createdAt = Number(raw.createdAt) || Date.now();
+            list.push({
+              id: docSnap.id,
+              date: String(raw.date || ''),
+              startTime: String(raw.startTime || raw.start || '12:00'),
+              endTime: String(raw.endTime || raw.end || '13:00'),
+              reason: String(raw.reason || 'Horário bloqueado'),
+              createdAt,
+              updatedAt: Number(raw.updatedAt) || createdAt,
+              ownerUid: String(raw.ownerUid || userId)
+            });
           });
-        });
-        onData(list);
-      });
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar bloqueios:', err);
+          if (onError) onError(err);
+        }
+      );
     } catch (e) {
       console.warn('Erro ao escutar bloqueios:', e);
+      if (onError) onError(e);
       return () => {};
     }
   }
@@ -869,6 +942,7 @@ export class MarqeiService {
         bookingWorkingDays: String(raw.bookingWorkingDays || '1,2,3,4,5,6'),
         bookingStartHour: String(raw.bookingStartHour || '08:00'),
         bookingEndHour: String(raw.bookingEndHour || '19:00'),
+        bookingDayHoursJson: String(raw.bookingDayHoursJson || ''),
         bookingSlotStepMinutes: Math.min(120, Math.max(15, Number(raw.bookingSlotStepMinutes ?? 30) || 30)),
         bookingMinAdvanceHours: Math.min(168, Math.max(0, Number(raw.bookingMinAdvanceHours ?? 2) || 2)),
         bookingMaxDaysAhead: Math.min(90, Math.max(1, Number(raw.bookingMaxDaysAhead ?? 30) || 30)),
@@ -947,6 +1021,7 @@ export class MarqeiService {
       businessWhatsapp: (settings.businessWhatsapp || '').trim().slice(0, 32),
       businessInstagram: normalizeInstagramHandleOrUrl(settings.businessInstagram),
       galleryPhotosJson: settings.galleryPhotosJson || '',
+      bookingDayHoursJson: encodeDayHoursJson(parseDayHoursJson(settings.bookingDayHoursJson)),
       onlineBookingEnabled:
         hasBusinessAccess === false ? false : Boolean(settings.onlineBookingEnabled),
       id: 1,
@@ -959,39 +1034,48 @@ export class MarqeiService {
   // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
   public static subscribeToProfessionals(
     userId: string,
-    onData: (professionals: Professional[]) => void
+    onData: (professionals: Professional[]) => void,
+    onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
     try {
       const collRef = collection(db, 'users', userId, 'professionals');
-      return onSnapshot(collRef, (snapshot) => {
-        const list: Professional[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as Record<string, any>;
-          const createdAt = Number(raw.createdAt) || Date.now();
-          list.push({
-            id: docSnap.id,
-            name: String(raw.name || ''),
-            specialty: String(raw.specialty || ''),
-            phone: String(raw.phone || ''),
-            email: String(raw.email || '').trim().toLowerCase(),
-            colorHex: String(raw.colorHex || '#FF6B00'),
-            commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
-            active: raw.active !== undefined ? Boolean(raw.active) : true,
-            availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
-            photoBase64: String(raw.photoBase64 || ''),
-            createdAt,
-            updatedAt: Number(raw.updatedAt) || createdAt,
-            ownerUid: String(raw.ownerUid || userId)
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: Professional[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            const createdAt = Number(raw.createdAt) || Date.now();
+            list.push({
+              id: docSnap.id,
+              name: String(raw.name || ''),
+              specialty: String(raw.specialty || ''),
+              phone: String(raw.phone || ''),
+              email: String(raw.email || '').trim().toLowerCase(),
+              colorHex: String(raw.colorHex || '#FF6B00'),
+              commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
+              active: raw.active !== undefined ? Boolean(raw.active) : true,
+              availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+              photoBase64: String(raw.photoBase64 || ''),
+              createdAt,
+              updatedAt: Number(raw.updatedAt) || createdAt,
+              ownerUid: String(raw.ownerUid || userId)
+            });
           });
-        });
-        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-        onData(list);
-      });
+          list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+          onData(list);
+        },
+        (err) => {
+          console.warn('Erro ao escutar profissionais:', err);
+          if (onError) onError(err);
+        }
+      );
     } catch (e) {
       console.warn('Erro ao escutar profissionais:', e);
+      if (onError) onError(e);
       return () => {};
     }
   }
@@ -1465,107 +1549,124 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    const enabled = Boolean(settings.onlineBookingEnabled);
-    const servicesPayload = enabled
-      ? services
-          .filter((s) => s.name.trim().length > 0)
-          .slice(0, 50)
-          .map((s) => {
-            const entry: Record<string, any> = {
-              id: s.id,
-              name: s.name.trim().slice(0, 100),
-              price: Math.max(0, Number(s.price) || 0),
-              durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
-            };
-            const desc = (s.description || '').trim().slice(0, 240);
-            if (desc) entry.description = desc;
-            const cat = (s.category || '').trim().slice(0, 40);
-            if (cat) entry.category = cat;
-            const photoUrl = toJpegDataUrl(s.photoBase64, 80_000);
-            if (photoUrl) entry.photoDataUrl = photoUrl;
-            return entry;
-          })
-      : [];
+    return this.enqueueMirrorSync(userId, async () => {
+      const enabled = Boolean(settings.onlineBookingEnabled);
+      const servicesPayload = enabled
+        ? services
+            .filter((s) => s.name.trim().length > 0)
+            .slice(0, 50)
+            .map((s) => {
+              const entry: Record<string, any> = {
+                id: s.id,
+                name: s.name.trim().slice(0, 100),
+                price: Math.max(0, Number(s.price) || 0),
+                durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
+              };
+              const desc = (s.description || '').trim().slice(0, 240);
+              if (desc) entry.description = desc;
+              const cat = (s.category || '').trim().slice(0, 40);
+              if (cat) entry.category = cat;
+              const photoUrl = toJpegDataUrl(s.photoBase64, 80_000);
+              if (photoUrl) entry.photoDataUrl = photoUrl;
+              return entry;
+            })
+        : [];
 
-    const busySlotsPayload = enabled
-      ? computeFutureBusySlots(
-          appointments,
-          blockedTimes,
-          settings.bookingMaxDaysAhead || 30,
-          pendingRequests
-        ).map((slot) => ({
-          date: slot.date,
-          startTime: slot.startTime,
-          durationMinutes: slot.durationMinutes,
-          professionalId: slot.professionalId
-        }))
-      : [];
+      const busySlotsPayload = enabled
+        ? computeFutureBusySlots(
+            appointments,
+            blockedTimes,
+            settings.bookingMaxDaysAhead || 30,
+            pendingRequests,
+            professionals
+          ).map((slot) => ({
+            date: slot.date,
+            startTime: slot.startTime,
+            durationMinutes: slot.durationMinutes,
+            professionalId: slot.professionalId
+          }))
+        : [];
 
-    const professionalsPayload = enabled
-      ? professionals
-          .filter((p) => p.active && p.availableOnline)
-          .slice(0, 50)
-          .map((p) => {
-            const entry: Record<string, any> = {
-              id: p.id,
-              name: p.name.trim().slice(0, 80),
-              specialty: p.specialty.trim().slice(0, 80),
-              colorHex: (p.colorHex || '#FF6B00').trim().slice(0, 16)
-            };
-            const photoUrl = toJpegDataUrl(p.photoBase64, 80_000);
-            if (photoUrl) entry.photoDataUrl = photoUrl;
-            return entry;
-          })
-      : [];
+      const professionalsPayload = enabled
+        ? professionals
+            .filter((p) => p.active && p.availableOnline)
+            .slice(0, 50)
+            .map((p) => {
+              const entry: Record<string, any> = {
+                id: p.id,
+                name: p.name.trim().slice(0, 80),
+                specialty: p.specialty.trim().slice(0, 80),
+                colorHex: (p.colorHex || '#FF6B00').trim().slice(0, 16)
+              };
+              const photoUrl = toJpegDataUrl(p.photoBase64, 80_000);
+              if (photoUrl) entry.photoDataUrl = photoUrl;
+              return entry;
+            })
+        : [];
 
-    const startHour = isValidHourMinute(settings.bookingStartHour || '')
-      ? settings.bookingStartHour.trim()
-      : '08:00';
-    const endHour = isValidHourMinute(settings.bookingEndHour || '')
-      ? settings.bookingEndHour.trim()
-      : '19:00';
+      const startHour = isValidHourMinute(settings.bookingStartHour || '')
+        ? settings.bookingStartHour.trim()
+        : '08:00';
+      const rawEndHour = isValidHourMinute(settings.bookingEndHour || '')
+        ? settings.bookingEndHour.trim()
+        : '19:00';
+      const endHour =
+        parseTimeMinutes(rawEndHour) > parseTimeMinutes(startHour)
+          ? rawEndHour
+          : parseTimeMinutes('19:00') > parseTimeMinutes(startHour)
+          ? '19:00'
+          : '23:59';
+      const workingDays = parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6');
+      const dayHoursPayload = buildPublicDayHoursPayload(
+        workingDays,
+        startHour,
+        endHour,
+        settings.bookingDayHoursJson
+      );
 
-    const galleryDataUrls = enabled
-      ? decodeGalleryJson(settings.galleryPhotosJson)
-          .map((raw) => toJpegDataUrl(raw, 135_000))
-          .filter(Boolean)
-          .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
-      : [];
+      const galleryDataUrls = enabled
+        ? decodeGalleryJson(settings.galleryPhotosJson)
+            .map((raw) => toJpegDataUrl(raw, 135_000))
+            .filter(Boolean)
+            .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
+        : [];
 
-    const payload: Record<string, any> = {
-      slug: cleanSlug,
-      ownerUid: userId,
-      enabled,
-      businessName: (settings.businessName || 'Meu Negócio').trim().slice(0, 80) || 'Meu Negócio',
-      businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 500),
-      workingDays: parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'),
-      startHour,
-      endHour,
-      slotStepMinutes: Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30)),
-      minAdvanceHours: Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours) || 2)),
-      maxDaysAhead: Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30)),
-      services: servicesPayload,
-      busySlots: busySlotsPayload,
-      professionals: professionalsPayload,
-      primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
-      secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
-      backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
-      logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 155_000) : '',
-      coverPhotoDataUrl: enabled ? toJpegDataUrl(settings.coverPhotoBase64, 175_000) : '',
-      address: enabled ? (settings.businessAddress || '').trim().slice(0, 160) : '',
-      whatsapp: enabled ? (settings.businessWhatsapp || '').trim().slice(0, 32) : '',
-      instagram: enabled ? normalizeInstagramHandleOrUrl(settings.businessInstagram) : '',
-      galleryPhotos: galleryDataUrls,
-      updatedAt: serverTimestamp()
-    };
+      const payload: Record<string, any> = {
+        slug: cleanSlug,
+        ownerUid: userId,
+        enabled,
+        businessName: (settings.businessName || 'Meu Negócio').trim().slice(0, 80) || 'Meu Negócio',
+        businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 500),
+        workingDays,
+        startHour,
+        endHour,
+        dayHours: dayHoursPayload,
+        slotStepMinutes: Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30)),
+        minAdvanceHours: Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours) || 2)),
+        maxDaysAhead: Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30)),
+        services: servicesPayload,
+        busySlots: busySlotsPayload,
+        professionals: professionalsPayload,
+        primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
+        secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
+        backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
+        logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 155_000) : '',
+        coverPhotoDataUrl: enabled ? toJpegDataUrl(settings.coverPhotoBase64, 175_000) : '',
+        address: enabled ? (settings.businessAddress || '').trim().slice(0, 160) : '',
+        whatsapp: enabled ? (settings.businessWhatsapp || '').trim().slice(0, 32) : '',
+        instagram: enabled ? normalizeInstagramHandleOrUrl(settings.businessInstagram) : '',
+        galleryPhotos: galleryDataUrls,
+        updatedAt: serverTimestamp()
+      };
 
-    fitPublicBookingPayloadToBudget(payload);
+      fitPublicBookingPayloadToBudget(payload);
 
-    try {
-      await setDoc(doc(db, 'public_booking', cleanSlug), payload);
-    } catch (e) {
-      console.warn('Erro ao sincronizar espelho público de agendamento:', e);
-    }
+      try {
+        await setDoc(doc(db, 'public_booking', cleanSlug), payload);
+      } catch (e) {
+        console.warn('Erro ao sincronizar espelho público de agendamento:', e);
+      }
+    });
   }
 
   public static async rotatePublicBookingSlug(
@@ -1593,11 +1694,13 @@ export class MarqeiService {
     if (cleanOld && cleanOld !== cleanNew && isValidSlug(cleanOld)) {
       const { db, isConfigured } = this.getDb();
       if (isConfigured && db) {
-        try {
-          await deleteDoc(doc(db, 'public_booking', cleanOld));
-        } catch (e) {
-          console.warn('Não foi possível remover slug anterior:', e);
-        }
+        await this.enqueueMirrorSync(userId, async () => {
+          try {
+            await deleteDoc(doc(db, 'public_booking', cleanOld));
+          } catch (e) {
+            console.warn('Não foi possível remover slug anterior:', e);
+          }
+        });
       }
     }
   }
@@ -1632,6 +1735,7 @@ export class MarqeiService {
         workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
         startHour: String(raw.startHour || '08:00'),
         endHour: String(raw.endHour || '19:00'),
+        dayHours: parsePublicDayHoursMap(raw.dayHours),
         slotStepMinutes: Number(raw.slotStepMinutes) || 30,
         minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
         maxDaysAhead: Number(raw.maxDaysAhead) || 30,
@@ -1698,7 +1802,13 @@ export class MarqeiService {
     if (!isConfigured || !db) return null;
 
     const docRef = doc(db, 'public_booking', cleanSlug);
-    const snap = await getDocFromServer(docRef).catch(() => getDoc(docRef));
+    const snap = await withTimeout(
+      getDocFromServer(docRef),
+      10000,
+      'Tempo limite excedido ao validar disponibilidade.'
+    ).catch(() =>
+      withTimeout(getDoc(docRef), 5000, 'Tempo limite excedido ao ler agenda.')
+    );
     if (!snap.exists()) return null;
     const raw = snap.data() as Record<string, any>;
     return {
@@ -1710,6 +1820,7 @@ export class MarqeiService {
       workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
       startHour: String(raw.startHour || '08:00'),
       endHour: String(raw.endHour || '19:00'),
+      dayHours: parsePublicDayHoursMap(raw.dayHours),
       slotStepMinutes: Number(raw.slotStepMinutes) || 30,
       minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
       maxDaysAhead: Number(raw.maxDaysAhead) || 30,
@@ -1764,6 +1875,8 @@ export class MarqeiService {
 
     const body: Record<string, any> = {
       ...payload,
+      clientName: String(payload.clientName || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      clientPhone: String(payload.clientPhone || '').replace(/\s+/g, ' ').trim().slice(0, 20),
       slug: cleanSlug,
       status: 'pendente',
       source: 'web_link',
@@ -1775,8 +1888,13 @@ export class MarqeiService {
       delete body.professionalName;
     }
 
-    const docRef = await addDoc(collection(db, 'public_booking', cleanSlug, 'requests'), body);
-    return docRef.id;
+    const requestDocRef = doc(collection(db, 'public_booking', cleanSlug, 'requests'));
+    await withTimeout(
+      setDoc(requestDocRef, body),
+      15000,
+      'Tempo limite excedido ao enviar solicitação.'
+    );
+    return requestDocRef.id;
   }
 
   public static subscribeToOnlineBookingRequests(

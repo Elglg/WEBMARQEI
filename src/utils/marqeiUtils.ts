@@ -4,6 +4,7 @@ import {
   BlockedTime,
   Client,
   ClientProfileStats,
+  DayScheduleWindow,
   OnlineBookingRequest,
   Professional,
   ProfessionalCommissionSummary,
@@ -12,7 +13,7 @@ import {
   Transaction
 } from '../types/marqei';
 
-export const DEFAULT_BOOKING_HOSTING_BASE_URL = 'https://marqeiagendamento.netlify.app';
+export const DEFAULT_BOOKING_HOSTING_BASE_URL = 'https://marqeiagendamento.vercel.app';
 
 export const STOREFRONT_BRAND_PALETTE = [
   '#FF7A1A',
@@ -43,8 +44,10 @@ export const IMAGE_LIMITS = {
   COVER_MAX_BYTES: 60_000,
   GALLERY_MAX_SIZE: 560,
   GALLERY_MAX_BYTES: 45_000,
-  THUMBNAIL_MAX_SIZE: 320,
-  THUMBNAIL_MAX_BYTES: 26_000,
+  THUMBNAIL_MAX_SIZE: 480,
+  THUMBNAIL_MAX_BYTES: 34_000,
+  SERVICE_PHOTO_MAX_WIDTH: 640,
+  SERVICE_PHOTO_MAX_HEIGHT: 480,
   MAX_GALLERY_PHOTOS: 4
 } as const;
 
@@ -475,8 +478,221 @@ export function formatWorkingDays(days: number[]): string {
     .join(',');
 }
 
+export function normalizeHourMinute(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = /^([0-9]{1,2}):([0-9]{2})(?::[0-9]{2})?$/.exec(trimmed);
+  if (!match) return null;
+  const h = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseDateIsoOrBr(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (isoMatch) {
+    const y = parseInt(isoMatch[1], 10);
+    const m = parseInt(isoMatch[2], 10);
+    const d = parseInt(isoMatch[3], 10);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    }
+    return null;
+  }
+  const brMatch = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(trimmed);
+  if (brMatch) {
+    const d = parseInt(brMatch[1], 10);
+    const m = parseInt(brMatch[2], 10);
+    const y = parseInt(brMatch[3], 10);
+    const dt = new Date(y, m - 1, d);
+    if (dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) {
+      return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+    }
+    return null;
+  }
+  return null;
+}
+
 export function isValidHourMinute(value: string): boolean {
   return HOUR_MINUTE_REGEX.test(value.trim());
+}
+
+export function weekdayNamePt(day: number): string {
+  switch (day) {
+    case 1:
+      return 'Segunda';
+    case 2:
+      return 'Terça';
+    case 3:
+      return 'Quarta';
+    case 4:
+      return 'Quinta';
+    case 5:
+      return 'Sexta';
+    case 6:
+      return 'Sábado';
+    case 7:
+      return 'Domingo';
+    default:
+      return '';
+  }
+}
+
+export function weekdayShortPt(day: number): string {
+  switch (day) {
+    case 1:
+      return 'Seg';
+    case 2:
+      return 'Ter';
+    case 3:
+      return 'Qua';
+    case 4:
+      return 'Qui';
+    case 5:
+      return 'Sex';
+    case 6:
+      return 'Sáb';
+    case 7:
+      return 'Dom';
+    default:
+      return '';
+  }
+}
+
+export function parseDayHoursJson(rawJson?: string | null): Record<number, DayScheduleWindow> {
+  if (!rawJson || !rawJson.trim()) return {};
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<number, DayScheduleWindow> = {};
+    for (let day = 1; day <= 7; day++) {
+      const entry = (parsed as Record<string, any>)[String(day)];
+      if (!entry || typeof entry !== 'object') continue;
+      const rawStart = String(entry.startHour || entry.start || '').trim();
+      const rawEnd = String(entry.endHour || entry.end || '').trim();
+      if (
+        isValidHourMinute(rawStart) &&
+        isValidHourMinute(rawEnd) &&
+        parseTimeMinutes(rawEnd) > parseTimeMinutes(rawStart)
+      ) {
+        out[day] = { startHour: rawStart, endHour: rawEnd };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function encodeDayHoursJson(dayHours: Record<number, DayScheduleWindow>): string {
+  const root: Record<string, DayScheduleWindow> = {};
+  let count = 0;
+  for (let day = 1; day <= 7; day++) {
+    const win = dayHours[day];
+    if (!win) continue;
+    const s = (win.startHour || '').trim();
+    const e = (win.endHour || '').trim();
+    if (isValidHourMinute(s) && isValidHourMinute(e) && parseTimeMinutes(e) > parseTimeMinutes(s)) {
+      root[String(day)] = { startHour: s, endHour: e };
+      count++;
+    }
+  }
+  return count > 0 ? JSON.stringify(root) : '';
+}
+
+export function resolveWeeklySchedule(
+  workingDays: number[],
+  defaultStartHour: string,
+  defaultEndHour: string,
+  rawDayHoursJson?: string | null
+): Record<number, DayScheduleWindow> {
+  const safeStart = isValidHourMinute(defaultStartHour || '') ? defaultStartHour.trim() : '08:00';
+  const safeEnd =
+    isValidHourMinute(defaultEndHour || '') &&
+    parseTimeMinutes(defaultEndHour) > parseTimeMinutes(safeStart)
+      ? defaultEndHour.trim()
+      : '19:00';
+  const custom = parseDayHoursJson(rawDayHoursJson);
+  const days = Array.from(new Set(workingDays.filter((d) => Number.isInteger(d) && d >= 1 && d <= 7))).sort(
+    (a, b) => a - b
+  );
+  const out: Record<number, DayScheduleWindow> = {};
+  for (const day of days) {
+    out[day] = custom[day] || { startHour: safeStart, endHour: safeEnd };
+  }
+  return out;
+}
+
+export function buildPublicDayHoursPayload(
+  workingDays: number[],
+  defaultStartHour: string,
+  defaultEndHour: string,
+  rawDayHoursJson?: string | null
+): Record<string, DayScheduleWindow> {
+  const resolved = resolveWeeklySchedule(workingDays, defaultStartHour, defaultEndHour, rawDayHoursJson);
+  const out: Record<string, DayScheduleWindow> = {};
+  for (let day = 1; day <= 7; day++) {
+    if (resolved[day]) {
+      out[String(day)] = {
+        startHour: resolved[day].startHour,
+        endHour: resolved[day].endHour
+      };
+    }
+  }
+  return out;
+}
+
+export function formatWeeklyScheduleSummary(
+  workingDays: number[],
+  defaultStartHour: string,
+  defaultEndHour: string,
+  rawDayHoursJson?: string | null
+): string {
+  const resolved = resolveWeeklySchedule(workingDays, defaultStartHour, defaultEndHour, rawDayHoursJson);
+  const orderedDays = [1, 2, 3, 4, 5, 6, 7].filter((d) => Boolean(resolved[d]));
+  if (orderedDays.length === 0) return 'Consulte os horários';
+
+  const uniqueSigs = Array.from(
+    new Set(orderedDays.map((d) => `${resolved[d].startHour}-${resolved[d].endHour}`))
+  );
+  if (uniqueSigs.length === 1) {
+    const first = resolved[orderedDays[0]];
+    const daysText =
+      orderedDays.length === 7
+        ? 'Todos os dias'
+        : orderedDays.map((d) => weekdayShortPt(d)).join(', ');
+    return `${daysText} · ${first.startHour} às ${first.endHour}`;
+  }
+
+  const segments: string[] = [];
+  let idx = 0;
+  while (idx < orderedDays.length) {
+    const startDay = orderedDays[idx];
+    const win = resolved[startDay];
+    let endIdx = idx;
+    while (
+      endIdx + 1 < orderedDays.length &&
+      orderedDays[endIdx + 1] === orderedDays[endIdx] + 1 &&
+      resolved[orderedDays[endIdx + 1]].startHour === win.startHour &&
+      resolved[orderedDays[endIdx + 1]].endHour === win.endHour
+    ) {
+      endIdx++;
+    }
+    const endDay = orderedDays[endIdx];
+    const daySpan =
+      startDay === endDay
+        ? weekdayShortPt(startDay)
+        : endDay === startDay + 1
+        ? `${weekdayShortPt(startDay)}, ${weekdayShortPt(endDay)}`
+        : `${weekdayShortPt(startDay)}–${weekdayShortPt(endDay)}`;
+    segments.push(`${daySpan} ${win.startHour}–${win.endHour}`);
+    idx = endIdx + 1;
+  }
+  return segments.join(' · ');
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -498,56 +714,94 @@ export function computeFutureBusySlots(
   appointments: Appointment[],
   blockedTimes: BlockedTime[],
   maxDaysAhead = 30,
-  pendingRequests: OnlineBookingRequest[] = []
+  pendingRequests: OnlineBookingRequest[] = [],
+  professionals: Professional[] = []
 ): PublicBusySlot[] {
   const clampedDays = Math.min(90, Math.max(1, maxDaysAhead));
   const startDate = getTodayIsoDate();
   const endDate = addDaysToIsoDate(startDate, clampedDays);
   const slots: PublicBusySlot[] = [];
 
+  const uniqueAppointments: Appointment[] = [];
   const seenAppts = new Set<string>();
   for (const appt of appointments) {
-    if (seenAppts.has(appt.id)) continue;
+    if (!appt?.id || seenAppts.has(appt.id)) continue;
     seenAppts.add(appt.id);
-    if (appt.status === 'cancelado') continue;
-    if (!appt.date || appt.date < startDate || appt.date > endDate) continue;
-    if (!isValidHourMinute(appt.time || '')) continue;
+    uniqueAppointments.push(appt);
+  }
+
+  // Todos os IDs conhecidos (inclusive cancelados) para evitar que pedido já convertido volte a travar horário
+  const knownAppointmentIds = seenAppts;
+
+  const hasKnownProfs = professionals.length > 0;
+  const activeProfIds = new Set(
+    professionals
+      .filter((p) => p.active)
+      .map((p) => (p.id || '').trim())
+      .filter(Boolean)
+  );
+
+  const resolvePublicProfId = (rawProfId?: string | null): string => {
+    const clean = (rawProfId || '').trim();
+    if (!clean) return '';
+    if (hasKnownProfs && !activeProfIds.has(clean)) {
+      // Profissional desativado ou excluído continua bloqueando a agenda geral do espaço
+      return '';
+    }
+    return clean;
+  };
+
+  for (const appt of uniqueAppointments) {
+    if ((appt.status || '').trim().toLowerCase() === 'cancelado') continue;
+    const normalizedDate = parseDateIsoOrBr(appt.date);
+    if (!normalizedDate || normalizedDate < startDate || normalizedDate > endDate) continue;
+    const normalizedTime = normalizeHourMinute(appt.time);
+    if (!normalizedTime) continue;
     slots.push({
-      date: appt.date,
-      startTime: appt.time.trim().slice(0, 5),
+      date: normalizedDate,
+      startTime: normalizedTime,
       durationMinutes: Math.min(720, Math.max(5, Number(appt.duration) || 30)),
-      professionalId: (appt.professionalId || '').trim()
+      professionalId: resolvePublicProfId(appt.professionalId)
     });
   }
 
   const seenBlocks = new Set<string>();
   for (const blk of blockedTimes) {
-    if (seenBlocks.has(blk.id)) continue;
+    if (!blk?.id || seenBlocks.has(blk.id)) continue;
     seenBlocks.add(blk.id);
-    if (!blk.date || blk.date < startDate || blk.date > endDate) continue;
-    if (!isValidHourMinute(blk.startTime || '') || !isValidHourMinute(blk.endTime || '')) continue;
-    const startMins = parseTimeMinutes(blk.startTime);
-    const endMins = parseTimeMinutes(blk.endTime);
+    const normalizedDate = parseDateIsoOrBr(blk.date);
+    if (!normalizedDate || normalizedDate < startDate || normalizedDate > endDate) continue;
+    const normStart = normalizeHourMinute(blk.startTime);
+    const normEnd = normalizeHourMinute(blk.endTime);
+    if (!normStart || !normEnd) continue;
+    const startMins = parseTimeMinutes(normStart);
+    const endMins = parseTimeMinutes(normEnd);
     if (endMins <= startMins) continue;
     slots.push({
-      date: blk.date,
-      startTime: blk.startTime.trim().slice(0, 5),
-      durationMinutes: Math.min(720, Math.max(5, endMins - startMins)),
+      date: normalizedDate,
+      startTime: normStart,
+      durationMinutes: Math.min(1440, Math.max(5, endMins - startMins)),
       professionalId: ''
     });
   }
 
   const seenReqs = new Set<string>();
   for (const req of pendingRequests) {
-    if (seenReqs.has(req.id) || req.status !== 'pendente') continue;
+    if (!req?.id || seenReqs.has(req.id) || req.status !== 'pendente') continue;
     seenReqs.add(req.id);
-    if (!req.date || req.date < startDate || req.date > endDate) continue;
-    if (!isValidHourMinute(req.time || '')) continue;
+    const linkedApptId = (req.appointmentId || '').trim();
+    if (linkedApptId && knownAppointmentIds.has(linkedApptId)) {
+      continue;
+    }
+    const normalizedDate = parseDateIsoOrBr(req.date);
+    if (!normalizedDate || normalizedDate < startDate || normalizedDate > endDate) continue;
+    const normalizedTime = normalizeHourMinute(req.time);
+    if (!normalizedTime) continue;
     slots.push({
-      date: req.date,
-      startTime: req.time.trim().slice(0, 5),
+      date: normalizedDate,
+      startTime: normalizedTime,
       durationMinutes: Math.min(720, Math.max(5, Number(req.durationMinutes) || 30)),
-      professionalId: (req.professionalId || '').trim()
+      professionalId: resolvePublicProfId(req.professionalId)
     });
   }
 
@@ -1092,4 +1346,132 @@ export async function compressImageFileToBase64(
     img.src = objectUrl;
   });
 }
+
+export async function readImageFileAsEditableDataUrl(file: File, maxDimension = 1280): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecione um arquivo de imagem válido (PNG, JPG ou WebP).');
+  }
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          throw new Error('Não foi possível ler as dimensões da imagem.');
+        }
+        const scale = Math.min(1, maxDimension / Math.max(srcW, srcH));
+        const dstW = Math.max(1, Math.round(srcW * scale));
+        const dstH = Math.max(1, Math.round(srcH * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = dstW;
+        canvas.height = dstH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Falha ao processar imagem no navegador.');
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, dstW, dstH);
+        ctx.drawImage(img, 0, 0, dstW, dstH);
+        resolve(canvas.toDataURL('image/jpeg', 0.92));
+      } catch (err) {
+        reject(err);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Não foi possível carregar a imagem selecionada.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+export async function cropImageSrcTo4x3Base64(
+  imageSrc: string,
+  options: {
+    zoom?: number;
+    panNormX?: number;
+    panNormY?: number;
+    targetWidth?: number;
+    targetHeight?: number;
+    maxEncodedBytes?: number;
+  } = {}
+): Promise<string> {
+  const zoom = Math.min(4, Math.max(1, options.zoom ?? 1));
+  const panNormX = Math.min(1, Math.max(-1, options.panNormX ?? 0));
+  const panNormY = Math.min(1, Math.max(-1, options.panNormY ?? 0));
+  const initialW = options.targetWidth ?? IMAGE_LIMITS.SERVICE_PHOTO_MAX_WIDTH;
+  const initialH = options.targetHeight ?? IMAGE_LIMITS.SERVICE_PHOTO_MAX_HEIGHT;
+  const maxEncodedBytes = options.maxEncodedBytes ?? IMAGE_LIMITS.THUMBNAIL_MAX_BYTES;
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = Math.max(1, img.naturalWidth || img.width);
+        const srcH = Math.max(1, img.naturalHeight || img.height);
+        const targetAspect = 4 / 3;
+        const srcAspect = srcW / srcH;
+
+        const cropW = (srcAspect > targetAspect ? srcH * targetAspect : srcW) / zoom;
+        const cropH = cropW / targetAspect;
+        const availX = Math.max(0, srcW - cropW);
+        const availY = Math.max(0, srcH - cropH);
+        const left = (availX / 2) * (1 - panNormX);
+        const top = (availY / 2) * (1 - panNormY);
+
+        const sx = Math.max(0, Math.min(srcW - 1, Math.round(left)));
+        const sy = Math.max(0, Math.min(srcH - 1, Math.round(top)));
+        const sw = Math.max(1, Math.min(srcW - sx, Math.round(cropW)));
+        const sh = Math.max(1, Math.min(srcH - sy, Math.round(cropH)));
+
+        const qualitySteps = [0.85, 0.76, 0.66, 0.56, 0.45, 0.36];
+        let curW = initialW;
+        let curH = initialH;
+        let resultBase64 = '';
+
+        for (let dimTry = 0; dimTry < 3; dimTry++) {
+          const canvas = document.createElement('canvas');
+          canvas.width = curW;
+          canvas.height = curH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Falha ao processar imagem no navegador.');
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, curW, curH);
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, curW, curH);
+
+          for (const q of qualitySteps) {
+            const dataUrl = canvas.toDataURL('image/jpeg', q);
+            const commaIdx = dataUrl.indexOf(',');
+            const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            resultBase64 = rawBase64;
+            if (rawBase64.length <= maxEncodedBytes) {
+              resolve(rawBase64);
+              return;
+            }
+          }
+          curW = Math.max(320, Math.round(curW * 0.8));
+          curH = Math.max(240, Math.round((curW * 3) / 4));
+        }
+
+        if (resultBase64.length > maxEncodedBytes) {
+          throw new Error('Imagem muito pesada mesmo após recorte 4:3. Escolha outra imagem.');
+        }
+        resolve(resultBase64);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      reject(new Error('Não foi possível processar o recorte da imagem.'));
+    };
+    img.src = imageSrc;
+  });
+}
+
 

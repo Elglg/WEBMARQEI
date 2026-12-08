@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, Firestore } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
 
 /**
@@ -51,9 +51,23 @@ export const initializeMarqeiFirebase = (): {
       app = getApps()[0];
     }
 
-    // Inicializa o Firestore apontando para o Database ID oficial do MARQEI
-    firestore = getFirestore(app, MARQEI_FIREBASE_CONSTANTS.databaseId);
-    auth = getAuth(app);
+    if (!firestore) {
+      try {
+        firestore = initializeFirestore(
+          app,
+          {
+            experimentalAutoDetectLongPolling: true
+          },
+          MARQEI_FIREBASE_CONSTANTS.databaseId
+        );
+      } catch {
+        firestore = getFirestore(app, MARQEI_FIREBASE_CONSTANTS.databaseId);
+      }
+    }
+
+    if (!auth) {
+      auth = getAuth(app);
+    }
 
     return { app, db: firestore, auth, isConfigured: true };
   } catch (error) {

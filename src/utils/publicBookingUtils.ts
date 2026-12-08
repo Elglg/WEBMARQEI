@@ -1,9 +1,11 @@
 import {
+  DayScheduleWindow,
   PublicBookingProfessional,
   PublicBookingProfile,
-  PublicBookingService
+  PublicBookingService,
+  PublicBusySlot
 } from '../types/marqei';
-import { isValidSlug, parseTimeMinutes } from './marqeiUtils';
+import { isValidSlug, normalizeHourMinute, parseDateIsoOrBr, parseTimeMinutes } from './marqeiUtils';
 
 export interface RgbColor {
   r: number;
@@ -68,6 +70,16 @@ export const ISO_DAY_SHORT: Record<number, string> = {
   5: 'Sex',
   6: 'Sáb',
   7: 'Dom'
+};
+
+export const ISO_DAY_FULL: Record<number, string> = {
+  1: 'Segunda',
+  2: 'Terça',
+  3: 'Quarta',
+  4: 'Quinta',
+  5: 'Sexta',
+  6: 'Sábado',
+  7: 'Domingo'
 };
 
 export function sanitizeHexColor(hex?: string | null, fallback = '#FF7A1A'): string {
@@ -299,26 +311,156 @@ export function buildInstagramInfo(raw?: string | null): { label: string; href: 
   return { label: `@${handle}`, href: `https://instagram.com/${handle}` };
 }
 
-export function formatWorkingSchedule(
-  workingDays?: number[],
-  startHour?: string,
-  endHour?: string
-): string {
-  const days = Array.isArray(workingDays)
+function isValidHHmm(value: unknown): value is string {
+  return typeof value === 'string' && /^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.trim());
+}
+
+function normalizeWorkingDaysList(workingDays?: number[]): number[] {
+  return Array.isArray(workingDays)
     ? Array.from(new Set(workingDays.filter((d) => Number.isInteger(d) && d >= 1 && d <= 7))).sort(
         (a, b) => a - b
       )
     : [1, 2, 3, 4, 5, 6];
-  const daysText =
-    days.length === 7
-      ? 'Todos os dias'
-      : days.length === 0
-      ? 'Consulte os dias'
-      : days.map((d) => ISO_DAY_SHORT[d]).join(', ');
-  const start = typeof startHour === 'string' && /^\d{2}:\d{2}$/.test(startHour) ? startHour : '08:00';
-  const end = typeof endHour === 'string' && /^\d{2}:\d{2}$/.test(endHour) ? endHour : '19:00';
-  return `${daysText} · ${start} às ${end}`;
 }
+
+export function resolveDayWindowFromConfig(
+  day: number,
+  workingDays?: number[],
+  startHour?: string,
+  endHour?: string,
+  dayHours?: Record<string, DayScheduleWindow> | null
+): { open: boolean; startHour: string; endHour: string } {
+  const days = normalizeWorkingDaysList(workingDays);
+  const fallbackStart = isValidHHmm(startHour) ? startHour.trim() : '08:00';
+  const fallbackEnd =
+    isValidHHmm(endHour) && parseTimeMinutes(endHour) > parseTimeMinutes(fallbackStart)
+      ? endHour.trim()
+      : '19:00';
+  if (!days.includes(day)) {
+    return { open: false, startHour: fallbackStart, endHour: fallbackEnd };
+  }
+  const override = dayHours && typeof dayHours === 'object' ? dayHours[String(day)] : undefined;
+  const ovStart = override && isValidHHmm(override.startHour) ? override.startHour.trim() : '';
+  const ovEnd = override && isValidHHmm(override.endHour) ? override.endHour.trim() : '';
+  if (ovStart && ovEnd && parseTimeMinutes(ovEnd) > parseTimeMinutes(ovStart)) {
+    return { open: true, startHour: ovStart, endHour: ovEnd };
+  }
+  if (parseTimeMinutes(fallbackEnd) <= parseTimeMinutes(fallbackStart)) {
+    return { open: false, startHour: fallbackStart, endHour: fallbackEnd };
+  }
+  return { open: true, startHour: fallbackStart, endHour: fallbackEnd };
+}
+
+export function getScheduleWindowForDate(
+  profile: PublicBookingProfile,
+  dateIso: string
+): { open: boolean; startHour: string; endHour: string } {
+  const norm = parseDateIsoOrBr(dateIso) || dateIso;
+  if (!norm) return { open: false, startHour: '08:00', endHour: '19:00' };
+  const [y, m, d] = norm.split('-').map(Number);
+  if (!y || !m || !d) return { open: false, startHour: '08:00', endHour: '19:00' };
+  const weekday = isoWeekday(new Date(y, m - 1, d));
+  return resolveDayWindowFromConfig(
+    weekday,
+    profile.workingDays,
+    profile.startHour,
+    profile.endHour,
+    profile.dayHours
+  );
+}
+
+export interface WeeklyHoursRow {
+  day: number;
+  label: string;
+  isClosed: boolean;
+  startHour: string;
+  endHour: string;
+  rangeText: string;
+  isToday: boolean;
+}
+
+export function getWeeklyHoursRows(
+  workingDays?: number[],
+  startHour?: string,
+  endHour?: string,
+  dayHours?: Record<string, DayScheduleWindow> | null,
+  todayWeekday = isoWeekday(new Date())
+): WeeklyHoursRow[] {
+  return [7, 1, 2, 3, 4, 5, 6].map((day) => {
+    const win = resolveDayWindowFromConfig(day, workingDays, startHour, endHour, dayHours);
+    return {
+      day,
+      label: ISO_DAY_FULL[day],
+      isClosed: !win.open,
+      startHour: win.startHour,
+      endHour: win.endHour,
+      rangeText: win.open ? `${win.startHour} – ${win.endHour}` : 'Fechado',
+      isToday: day === todayWeekday
+    };
+  });
+}
+
+export function formatWorkingSchedule(
+  workingDays?: number[],
+  startHour?: string,
+  endHour?: string,
+  dayHours?: Record<string, DayScheduleWindow> | null
+): string {
+  const days = normalizeWorkingDaysList(workingDays);
+  if (days.length === 0) return 'Consulte os horários';
+  const ordered = [1, 2, 3, 4, 5, 6, 7].filter((d) => days.includes(d));
+  const windows = ordered.map((d) => ({
+    day: d,
+    ...resolveDayWindowFromConfig(d, days, startHour, endHour, dayHours)
+  }));
+  const uniqueSignatures = Array.from(new Set(windows.map((w) => `${w.startHour}-${w.endHour}`)));
+  if (uniqueSignatures.length === 1) {
+    const first = windows[0];
+    const daysText =
+      ordered.length === 7
+        ? 'Todos os dias'
+        : ordered.map((d) => ISO_DAY_SHORT[d]).join(', ');
+    return `${daysText} · ${first.startHour} às ${first.endHour}`;
+  }
+  const segments: string[] = [];
+  let idx = 0;
+  while (idx < windows.length) {
+    const cur = windows[idx];
+    let endIdx = idx;
+    while (
+      endIdx + 1 < windows.length &&
+      windows[endIdx + 1].day === windows[endIdx].day + 1 &&
+      windows[endIdx + 1].startHour === cur.startHour &&
+      windows[endIdx + 1].endHour === cur.endHour
+    ) {
+      endIdx++;
+    }
+    const firstDay = cur.day;
+    const lastDay = windows[endIdx].day;
+    const spanLabel =
+      firstDay === lastDay
+        ? ISO_DAY_SHORT[firstDay]
+        : lastDay === firstDay + 1
+        ? `${ISO_DAY_SHORT[firstDay]}, ${ISO_DAY_SHORT[lastDay]}`
+        : `${ISO_DAY_SHORT[firstDay]}–${ISO_DAY_SHORT[lastDay]}`;
+    segments.push(`${spanLabel} ${cur.startHour}–${cur.endHour}`);
+    idx = endIdx + 1;
+  }
+  return segments.join(' · ');
+}
+
+const RESERVED_APP_ROUTES = new Set([
+  'assets',
+  'booking',
+  'api',
+  'static',
+  'icons',
+  'auth',
+  'login',
+  'admin',
+  'privacy',
+  'terms'
+]);
 
 export function resolvePublicBookingSlugFromLocation(search: string, pathname: string): string {
   const params = new URLSearchParams(search || '');
@@ -329,6 +471,12 @@ export function resolvePublicBookingSlugFromLocation(search: string, pathname: s
   if (segments.length >= 2 && segments[0].toLowerCase() === 'booking') {
     const candidate = segments[1].trim().toLowerCase();
     if (isValidSlug(candidate)) return candidate;
+  }
+  if (segments.length === 1) {
+    const candidate = segments[0].trim().toLowerCase();
+    if (!candidate.includes('.') && !RESERVED_APP_ROUTES.has(candidate) && isValidSlug(candidate)) {
+      return candidate;
+    }
   }
   return '';
 }
@@ -427,17 +575,68 @@ export interface PublicSlotState {
   busy: boolean;
 }
 
+export interface OptimisticBusySlot extends PublicBusySlot {
+  seenOnServer: boolean;
+  createdAtMs: number;
+}
+
+export function normalizeSlotTime(timeStr?: string | null): string {
+  return normalizeHourMinute(timeStr) || minutesToTime(parseTimeMinutes(timeStr));
+}
+
+export function matchesBusySlotEntry(
+  opt: Pick<PublicBusySlot, 'date' | 'startTime' | 'professionalId'>,
+  srv: Pick<PublicBusySlot, 'date' | 'startTime' | 'professionalId'>
+): boolean {
+  if (!opt || !srv) return false;
+  const optDate = parseDateIsoOrBr(opt.date) || opt.date;
+  const srvDate = parseDateIsoOrBr(srv.date) || srv.date;
+  if (optDate !== srvDate) return false;
+  if (normalizeSlotTime(opt.startTime) !== normalizeSlotTime(srv.startTime)) return false;
+  const optProf = (opt.professionalId || '').trim();
+  const srvProf = (srv.professionalId || '').trim();
+  return optProf === srvProf || srvProf === '';
+}
+
+export function reconcileLocalOptimisticBusy(
+  optimisticList: OptimisticBusySlot[],
+  serverBusySlots: PublicBusySlot[] = [],
+  nowEpochMs = Date.now()
+): OptimisticBusySlot[] {
+  const maxUnseenAgeMs = 5 * 60 * 1000;
+  const next: OptimisticBusySlot[] = [];
+  for (const item of optimisticList) {
+    if (!item) continue;
+    const isOnServer = serverBusySlots.some((srv) => matchesBusySlotEntry(item, srv));
+    if (isOnServer) {
+      next.push({ ...item, seenOnServer: true });
+    } else if (item.seenOnServer) {
+      continue;
+    } else {
+      const age = nowEpochMs - Number(item.createdAtMs || 0);
+      if (age >= 0 && age <= maxUnseenAgeMs) {
+        next.push(item);
+      }
+    }
+  }
+  return next;
+}
+
 export function computeSlotStatesForDate(
   profile: PublicBookingProfile,
   duration: number,
   targetProf: PublicBookingProfessional | null,
   dateIso: string,
-  localOptimisticBusy: Array<{ date: string; startTime: string; durationMinutes: number; professionalId: string }> = [],
+  localOptimisticBusy: PublicBusySlot[] = [],
   nowEpochMs = Date.now()
 ): PublicSlotState[] {
-  if (!dateIso || !duration || duration <= 0) return [];
-  const startMins = parseTimeMinutes(profile.startHour || '08:00');
-  const endMins = parseTimeMinutes(profile.endHour || '19:00');
+  const normDateIso = parseDateIsoOrBr(dateIso) || dateIso;
+  if (!normDateIso || !duration || duration <= 0) return [];
+  const dayWindow = getScheduleWindowForDate(profile, normDateIso);
+  if (!dayWindow.open) return [];
+  const startMins = parseTimeMinutes(dayWindow.startHour);
+  const endMins = parseTimeMinutes(dayWindow.endHour);
+  if (endMins <= startMins) return [];
   const step = Math.max(15, Number(profile.slotStepMinutes || 30));
   const rawMinAdvance =
     profile.minAdvanceHours !== undefined && profile.minAdvanceHours !== null
@@ -447,9 +646,9 @@ export function computeSlotStatesForDate(
   const earliestEpoch = nowEpochMs + minAdvanceMs;
 
   const busyToday = [...(profile.busySlots || []), ...localOptimisticBusy]
-    .filter((b) => b && b.date === dateIso)
+    .filter((b) => b && (parseDateIsoOrBr(b.date) || b.date) === normDateIso)
     .map((b) => {
-      const s = parseTimeMinutes(b.startTime);
+      const s = parseTimeMinutes(normalizeSlotTime(b.startTime));
       return {
         start: s,
         end: s + Math.max(5, Number(b.durationMinutes || 30)),
@@ -458,7 +657,7 @@ export function computeSlotStatesForDate(
     });
 
   const onlineProfs = getOnlineProfessionals(profile);
-  const [y, m, d] = dateIso.split('-').map(Number);
+  const [y, m, d] = normDateIso.split('-').map(Number);
   const slots: PublicSlotState[] = [];
 
   for (let t = startMins; t + duration <= endMins; t += step) {
@@ -498,9 +697,10 @@ export function isSpecificSlotFree(
   timeStr: string,
   duration: number,
   targetProf: PublicBookingProfessional | null,
-  localOptimisticBusy: Array<{ date: string; startTime: string; durationMinutes: number; professionalId: string }> = [],
+  localOptimisticBusy: PublicBusySlot[] = [],
   nowEpochMs = Date.now()
 ): boolean {
+  const normalizedTime = normalizeSlotTime(timeStr);
   const states = computeSlotStatesForDate(
     profile,
     duration,
@@ -509,7 +709,7 @@ export function isSpecificSlotFree(
     localOptimisticBusy,
     nowEpochMs
   );
-  const found = states.find((s) => s.time === timeStr);
+  const found = states.find((s) => s.time === normalizedTime);
   return Boolean(found && !found.busy);
 }
 
@@ -517,7 +717,7 @@ export function findFirstAvailableDate(
   profile: PublicBookingProfile,
   duration: number,
   targetProf: PublicBookingProfessional | null,
-  localOptimisticBusy: Array<{ date: string; startTime: string; durationMinutes: number; professionalId: string }> = [],
+  localOptimisticBusy: PublicBusySlot[] = [],
   nowDate = new Date()
 ): string {
   const bounds = getDateBounds(profile, nowDate);

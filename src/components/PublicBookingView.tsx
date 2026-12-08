@@ -19,8 +19,7 @@ import {
 import {
   PublicBookingProfessional,
   PublicBookingProfile,
-  PublicBookingService,
-  PublicBusySlot
+  PublicBookingService
 } from '../types/marqei';
 import { MarqeiService } from '../services/marqeiService';
 import { formatMoney, sanitizeSlug } from '../utils/marqeiUtils';
@@ -38,10 +37,14 @@ import {
   getDateBounds,
   getOnlineProfessionals,
   getServiceTotals,
+  getWeeklyHoursRows,
   groupServicesByCategory,
   isDaySelectable,
   isSpecificSlotFree,
   isValidPhoneBr,
+  normalizeSlotTime,
+  OptimisticBusySlot,
+  reconcileLocalOptimisticBusy,
   sanitizeImageSrc,
   toIsoDateLocal
 } from '../utils/publicBookingUtils';
@@ -96,7 +99,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
   const [formError, setFormError] = useState('');
   const [slotsAlert, setSlotsAlert] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [localOptimisticBusy, setLocalOptimisticBusy] = useState<PublicBusySlot[]>([]);
+  const [localOptimisticBusy, setLocalOptimisticBusy] = useState<OptimisticBusySlot[]>([]);
   const [mobileBarExpanded, setMobileBarExpanded] = useState(false);
   const [lightboxImg, setLightboxImg] = useState('');
   const [confirmedSnapshot, setConfirmedSnapshot] = useState<{
@@ -114,9 +117,22 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
   useEffect(() => {
     setLoading(true);
     setUnavailableReason(null);
+    let resolved = false;
+    const initialLoadTimer = setTimeout(() => {
+      if (!resolved) {
+        setLoading(false);
+        setUnavailableReason('error');
+      }
+    }, 15000);
+
     const unsub = MarqeiService.subscribeToPublicBookingBySlug(cleanSlug, {
       onData: (data, reason) => {
+        resolved = true;
+        clearTimeout(initialLoadTimer);
         setLoading(false);
+        setLocalOptimisticBusy((prev) =>
+          reconcileLocalOptimisticBusy(prev, data?.busySlots || [])
+        );
         if (!data || reason) {
           setProfile(null);
           setUnavailableReason(reason || 'missing');
@@ -126,11 +142,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
         setUnavailableReason(null);
       },
       onError: () => {
+        resolved = true;
+        clearTimeout(initialLoadTimer);
         setLoading(false);
         setUnavailableReason('error');
       }
     });
-    return () => unsub();
+    return () => {
+      clearTimeout(initialLoadTimer);
+      unsub();
+    };
   }, [cleanSlug, reloadNonce]);
 
   const theme = useMemo(
@@ -196,8 +217,25 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
   const whatsappHref = useMemo(() => buildWhatsappHref(profile?.whatsapp), [profile?.whatsapp]);
   const instagramInfo = useMemo(() => buildInstagramInfo(profile?.instagram), [profile?.instagram]);
   const workingScheduleText = useMemo(
-    () => formatWorkingSchedule(profile?.workingDays, profile?.startHour, profile?.endHour),
-    [profile?.workingDays, profile?.startHour, profile?.endHour]
+    () =>
+      formatWorkingSchedule(
+        profile?.workingDays,
+        profile?.startHour,
+        profile?.endHour,
+        profile?.dayHours
+      ),
+    [profile?.workingDays, profile?.startHour, profile?.endHour, profile?.dayHours]
+  );
+
+  const weeklyHoursRows = useMemo(
+    () =>
+      getWeeklyHoursRows(
+        profile?.workingDays,
+        profile?.startHour,
+        profile?.endHour,
+        profile?.dayHours
+      ),
+    [profile?.workingDays, profile?.startHour, profile?.endHour, profile?.dayHours]
   );
 
   const slotStates = useMemo(() => {
@@ -340,6 +378,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
 
   const handleSubmitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!profile || honeypot.trim()) return;
     if (selectedServices.length === 0 || !selectedDate || !selectedTime) {
       setFormError('Selecione os serviços, a data e o horário.');
@@ -415,9 +454,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
         ...prev,
         {
           date: selectedDate,
-          startTime: selectedTime,
+          startTime: normalizeSlotTime(selectedTime),
           durationMinutes: totals.totalDuration,
-          professionalId: effectiveTargetProf?.id || ''
+          professionalId: effectiveTargetProf?.id ? effectiveTargetProf.id.trim() : '',
+          seenOnServer: false,
+          createdAtMs: Date.now()
         }
       ]);
 
@@ -435,8 +476,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
       setStep('success');
       setMobileBarExpanded(false);
       scrollToSection('agendar');
-    } catch {
-      setFormError('Não foi possível enviar sua solicitação. Tente novamente em instantes.');
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        setFormError('Agendamento não permitido no momento. Atualize a página e tente novamente.');
+      } else if (typeof err?.message === 'string' && err.message.includes('Tempo limite')) {
+        setFormError('A conexão demorou para responder. Verifique sua internet e tente novamente.');
+      } else {
+        setFormError('Não foi possível enviar sua solicitação. Tente novamente em instantes.');
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -931,7 +978,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
                           </h3>
                         )}
 
-                        <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                           {group.items.map((svc) => {
                             const selected = selectedServiceIds.includes(svc.id);
                             const thumb = sanitizeImageSrc(svc.photoDataUrl || svc.imageDataUrl);
@@ -940,53 +987,67 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
                                 key={svc.id}
                                 type="button"
                                 onClick={() => toggleServiceSelection(svc.id)}
-                                className="w-full text-left rounded-2xl p-3.5 flex items-center gap-3.5 cursor-pointer transition"
+                                className="w-full text-left rounded-2xl overflow-hidden flex flex-col cursor-pointer transition"
                                 style={{
                                   backgroundColor: selected ? theme.brandSoft : theme.surfaceSubtle,
                                   border: `1.5px solid ${selected ? theme.brand : theme.border}`
                                 }}
                               >
                                 {thumb ? (
-                                  <img
-                                    src={thumb}
-                                    alt={svc.name}
-                                    className="w-14 h-14 rounded-xl object-cover shrink-0"
-                                  />
+                                  <div
+                                    className="w-full aspect-[4/3] overflow-hidden"
+                                    style={{ backgroundColor: theme.surface }}
+                                  >
+                                    <img
+                                      src={thumb}
+                                      alt={svc.name}
+                                      className="w-full h-full object-cover object-center block"
+                                    />
+                                  </div>
                                 ) : (
                                   <div
-                                    className="w-12 h-12 rounded-xl flex items-center justify-center shrink-0"
-                                    style={{ backgroundColor: theme.brandSoft, color: theme.brandInk }}
-                                  >
-                                    <Sparkles className="w-5 h-5" />
-                                  </div>
+                                    className="w-full h-1.5"
+                                    style={{ backgroundColor: selected ? theme.brand : theme.border }}
+                                  />
                                 )}
 
-                                <div className="flex-1 min-w-0">
-                                  <p className="text-sm font-bold truncate" style={{ color: theme.text }}>
-                                    {svc.name}
-                                  </p>
-                                  {svc.description && (
-                                    <p className="text-xs mt-0.5 line-clamp-2" style={{ color: theme.textSoft }}>
-                                      {svc.description}
-                                    </p>
+                                <div className="p-3.5 flex items-start gap-3 w-full">
+                                  {!thumb && (
+                                    <div
+                                      className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
+                                      style={{ backgroundColor: theme.brandSoft, color: theme.brandInk }}
+                                    >
+                                      <Sparkles className="w-4 h-4" />
+                                    </div>
                                   )}
-                                  <div className="flex items-center gap-3 mt-1 text-xs font-bold tabular-nums">
-                                    <span style={{ color: theme.brandInk }}>{formatMoney(svc.price)}</span>
-                                    <span style={{ color: theme.muted }}>
-                                      {svc.durationMinutes || 30} min
-                                    </span>
-                                  </div>
-                                </div>
 
-                                <div
-                                  className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition"
-                                  style={{
-                                    backgroundColor: selected ? theme.brand : 'transparent',
-                                    border: `2px solid ${selected ? theme.brand : theme.borderStrong}`,
-                                    color: theme.brandFg
-                                  }}
-                                >
-                                  {selected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-sm font-bold leading-snug" style={{ color: theme.text }}>
+                                      {svc.name}
+                                    </p>
+                                    {svc.description && (
+                                      <p className="text-xs mt-1 line-clamp-2" style={{ color: theme.textSoft }}>
+                                        {svc.description}
+                                      </p>
+                                    )}
+                                    <div className="flex items-center gap-3 mt-2 text-xs font-bold tabular-nums">
+                                      <span style={{ color: theme.brandInk }}>{formatMoney(svc.price)}</span>
+                                      <span style={{ color: theme.muted }}>
+                                        {svc.durationMinutes || 30} min
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className="w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 transition"
+                                    style={{
+                                      backgroundColor: selected ? theme.brand : 'transparent',
+                                      border: `2px solid ${selected ? theme.brand : theme.borderStrong}`,
+                                      color: theme.brandFg
+                                    }}
+                                  >
+                                    {selected && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                                  </div>
                                 </div>
                               </button>
                             );
@@ -1150,7 +1211,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
                     Escolha data e horário
                   </h2>
                   <p className="text-xs mt-0.5" style={{ color: theme.textSoft }}>
-                    Duração total selecionada: {totals.totalDuration} min · Horários ocupados ficam indisponíveis automaticamente.
+                    {effectiveTargetProf
+                      ? `Agenda de ${effectiveTargetProf.name.trim()} · horários ocupados ficam bloqueados`
+                      : onlineProfessionals.length > 1
+                      ? 'Sem preferência · exibindo horários com pelo menos um profissional livre'
+                      : 'Horários já ocupados ficam bloqueados automaticamente'}
+                    {totals.totalDuration > Math.max(15, Number(profile.slotStepMinutes || 30))
+                      ? ` · Duração total: ${totals.totalDuration} min (precisa de bloco contínuo livre).`
+                      : ` · Duração total: ${totals.totalDuration} min.`}
                   </p>
                 </div>
 
@@ -1722,16 +1790,53 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <p
-                className="text-[11px] font-extrabold uppercase tracking-wider"
-                style={{ color: theme.muted }}
+            <div
+              className="rounded-2xl overflow-hidden"
+              style={{
+                backgroundColor: theme.surfaceSubtle,
+                border: `1px solid ${theme.border}`
+              }}
+            >
+              <div
+                className="px-3.5 py-2.5 flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider"
+                style={{
+                  backgroundColor: theme.surface,
+                  borderBottom: `1px solid ${theme.border}`,
+                  color: theme.brandInk
+                }}
               >
-                Funcionamento
-              </p>
-              <p className="text-sm font-bold" style={{ color: theme.text }}>
-                {workingScheduleText}
-              </p>
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>Horários</span>
+              </div>
+              <div>
+                {weeklyHoursRows.map((row, idx) => (
+                  <div
+                    key={row.day}
+                    className="px-3.5 py-2 flex items-center justify-between gap-3 text-xs"
+                    style={{
+                      borderBottom:
+                        idx < weeklyHoursRows.length - 1
+                          ? `1px solid ${theme.dividerSubtle}`
+                          : 'none'
+                    }}
+                  >
+                    <span
+                      className={row.isToday ? 'font-extrabold' : 'font-semibold'}
+                      style={{ color: row.isToday ? theme.brandInk : theme.textSoft }}
+                    >
+                      {row.label}
+                    </span>
+                    <span
+                      className={`tabular-nums ${
+                        row.isClosed ? 'font-medium' : 'font-bold'
+                      }`}
+                      style={{ color: row.isClosed ? theme.muted : theme.text }}
+                    >
+                      {row.rangeText}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
 

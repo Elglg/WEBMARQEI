@@ -44,6 +44,7 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   bookingWorkingDays: '1,2,3,4,5,6',
   bookingStartHour: '08:00',
   bookingEndHour: '19:00',
+  bookingDayHoursJson: '',
   bookingSlotStepMinutes: 30,
   bookingMinAdvanceHours: 2,
   bookingMaxDaysAhead: 30,

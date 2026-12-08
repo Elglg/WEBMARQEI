@@ -101,6 +101,10 @@ export default function App() {
   const [isSubscriptionLoaded, setIsSubscriptionLoaded] = useState<boolean>(false);
   const [isSettingsLoaded, setIsSettingsLoaded] = useState<boolean>(false);
   const [isStaffInvitesLoaded, setIsStaffInvitesLoaded] = useState<boolean>(false);
+  const [isAppointmentsLoaded, setIsAppointmentsLoaded] = useState<boolean>(false);
+  const [isServicesLoaded, setIsServicesLoaded] = useState<boolean>(false);
+  const [isBlockedTimesLoaded, setIsBlockedTimesLoaded] = useState<boolean>(false);
+  const [isProfessionalsLoaded, setIsProfessionalsLoaded] = useState<boolean>(false);
 
   const [profile, setProfile] = useState(INITIAL_USER_PROFILE);
   const [currentRole, setCurrentRole] = useState<UserRole>('dono');
@@ -189,6 +193,32 @@ export default function App() {
   const [infoNotice, setInfoNotice] = useState('');
   const infoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const pendingMirrorSyncRef = useRef<boolean>(false);
+  const decidedRequestsRef = useRef<
+    Map<
+      string,
+      {
+        status: 'aprovado' | 'recusado';
+        appointmentId?: string | null;
+        clientId?: string | null;
+        rejectionReason?: string | null;
+        updatedAt: number;
+      }
+    >
+  >(new Map());
+  const pendingRequestDecisionsRef = useRef<
+    Map<
+      string,
+      {
+        slug: string;
+        status: 'aprovado' | 'recusado';
+        appointmentId?: string | null;
+        clientId?: string | null;
+        rejectionReason?: string | null;
+      }
+    >
+  >(new Map());
+
   const [isFirebaseLive, setIsFirebaseLive] = useState(false);
   const [publicBookingSlug, setPublicBookingSlug] = useState<string>(() =>
     resolvePublicBookingSlugFromLocation(
@@ -239,6 +269,13 @@ export default function App() {
           setIsSubscriptionLoaded(false);
           setIsSettingsLoaded(false);
           setIsStaffInvitesLoaded(false);
+          setIsAppointmentsLoaded(false);
+          setIsServicesLoaded(false);
+          setIsBlockedTimesLoaded(false);
+          setIsProfessionalsLoaded(false);
+          pendingMirrorSyncRef.current = false;
+          decidedRequestsRef.current.clear();
+          pendingRequestDecisionsRef.current.clear();
           setStaffWorkspaces([]);
           setActiveStaffWorkspace(null);
           setStaffAppointments([]);
@@ -269,6 +306,13 @@ export default function App() {
     setIsSubscriptionLoaded(false);
     setIsSettingsLoaded(false);
     setIsStaffInvitesLoaded(false);
+    setIsAppointmentsLoaded(false);
+    setIsServicesLoaded(false);
+    setIsBlockedTimesLoaded(false);
+    setIsProfessionalsLoaded(false);
+    pendingMirrorSyncRef.current = false;
+    decidedRequestsRef.current.clear();
+    pendingRequestDecisionsRef.current.clear();
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -288,13 +332,41 @@ export default function App() {
       authMetaRef.current.photoUrl
     );
 
-    const unsubApp = MarqeiService.subscribeToAppointments(currentUid, setAppointments);
+    const unsubApp = MarqeiService.subscribeToAppointments(
+      currentUid,
+      (list) => {
+        setAppointments(list);
+        setIsAppointmentsLoaded(true);
+      },
+      () => setIsAppointmentsLoaded(true)
+    );
     const unsubCli = MarqeiService.subscribeToClients(currentUid, setClients);
-    const unsubSrv = MarqeiService.subscribeToServices(currentUid, setServices);
+    const unsubSrv = MarqeiService.subscribeToServices(
+      currentUid,
+      (list) => {
+        setServices(list);
+        setIsServicesLoaded(true);
+      },
+      () => setIsServicesLoaded(true)
+    );
     const unsubTx = MarqeiService.subscribeToTransactions(currentUid, setTransactions);
     const unsubProd = MarqeiService.subscribeToProducts(currentUid, setProducts);
-    const unsubBlk = MarqeiService.subscribeToBlockedTimes(currentUid, setBlockedTimes);
-    const unsubProf = MarqeiService.subscribeToProfessionals(currentUid, setProfessionals);
+    const unsubBlk = MarqeiService.subscribeToBlockedTimes(
+      currentUid,
+      (list) => {
+        setBlockedTimes(list);
+        setIsBlockedTimesLoaded(true);
+      },
+      () => setIsBlockedTimesLoaded(true)
+    );
+    const unsubProf = MarqeiService.subscribeToProfessionals(
+      currentUid,
+      (list) => {
+        setProfessionals(list);
+        setIsProfessionalsLoaded(true);
+      },
+      () => setIsProfessionalsLoaded(true)
+    );
     const unsubSet = MarqeiService.subscribeToSettings(
       currentUid,
       (data) => {
@@ -344,13 +416,55 @@ export default function App() {
       setOnlineBookingRequests([]);
       return;
     }
+    const activeSlug = settings.bookingSlug;
     const unsubReq = MarqeiService.subscribeToOnlineBookingRequests(
       currentUid,
-      settings.bookingSlug,
-      setOnlineBookingRequests
+      activeSlug,
+      (remoteReqs) => {
+        const merged = remoteReqs.map((req) => {
+          const decided = decidedRequestsRef.current.get(req.id);
+          if (decided && req.status === 'pendente') {
+            // Protege contra snapshot remoto desatualizado revertendo solicitação já decidida
+            if (isSubscriptionLoaded && businessAccess) {
+              MarqeiService.pushBookingRequestDecision(
+                currentUid,
+                activeSlug || req.slug,
+                req.id,
+                {
+                  status: decided.status,
+                  appointmentId: decided.appointmentId,
+                  clientId: decided.clientId,
+                  rejectionReason: decided.rejectionReason
+                }
+              ).catch(() => {});
+            } else {
+              pendingRequestDecisionsRef.current.set(req.id, {
+                slug: activeSlug || req.slug,
+                status: decided.status,
+                appointmentId: decided.appointmentId,
+                clientId: decided.clientId,
+                rejectionReason: decided.rejectionReason
+              });
+            }
+            return {
+              ...req,
+              status: decided.status,
+              appointmentId: decided.appointmentId ?? req.appointmentId,
+              clientId: decided.clientId ?? req.clientId,
+              rejectionReason: decided.rejectionReason ?? req.rejectionReason,
+              updatedAt: Math.max(req.updatedAt || 0, decided.updatedAt)
+            };
+          }
+          if (req.status !== 'pendente') {
+            decidedRequestsRef.current.delete(req.id);
+          }
+          return req;
+        });
+        setOnlineBookingRequests(merged);
+      }
     );
     return () => unsubReq();
-  }, [isFirebaseLive, currentUid, businessAccess, settings.bookingSlug]);
+  }, [isFirebaseLive, currentUid, businessAccess, isSubscriptionLoaded, settings.bookingSlug]);
 
   // Listener Admin de todas as assinaturas (exclusivo da conta Admin)
   useEffect(() => {
@@ -362,11 +476,76 @@ export default function App() {
     return () => unsubAll();
   }, [isFirebaseLive, currentUid, isAdmin]);
 
-  // Sincronização automática do espelho público /public_booking/{slug}
+  // Flush de decisões e sincronização do espelho quando plano Business for confirmado
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+    if (!isFirebaseLive || !currentUid || !isSubscriptionLoaded) return;
+    if (!businessAccess) {
+      pendingMirrorSyncRef.current = false;
+      pendingRequestDecisionsRef.current.clear();
       return;
     }
+
+    const queued = Array.from(pendingRequestDecisionsRef.current.entries());
+    if (queued.length > 0) {
+      pendingRequestDecisionsRef.current.clear();
+      (async () => {
+        for (const [reqId, dec] of queued) {
+          try {
+            await MarqeiService.pushBookingRequestDecision(
+              currentUid,
+              dec.slug || settings.bookingSlug,
+              reqId,
+              {
+                status: dec.status,
+                appointmentId: dec.appointmentId,
+                clientId: dec.clientId,
+                rejectionReason: dec.rejectionReason
+              }
+            );
+          } catch {
+            // ignore transient failure
+          }
+        }
+        if (isValidSlug(settings.bookingSlug || '')) {
+          await MarqeiService.syncPublicBookingMirror(
+            currentUid,
+            settings,
+            services,
+            appointments,
+            blockedTimes,
+            professionals,
+            onlineBookingRequests
+          );
+        }
+      })();
+    }
+  }, [isFirebaseLive, currentUid, isSubscriptionLoaded, businessAccess]);
+
+  // Sincronização automática do espelho público /public_booking/{slug}
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || !isValidSlug(settings.bookingSlug || '')) {
+      return;
+    }
+    if (!isSubscriptionLoaded) {
+      pendingMirrorSyncRef.current = true;
+      return;
+    }
+    if (!businessAccess) {
+      pendingMirrorSyncRef.current = false;
+      return;
+    }
+    if (
+      !isSettingsLoaded ||
+      !isAppointmentsLoaded ||
+      !isServicesLoaded ||
+      !isBlockedTimesLoaded ||
+      !isProfessionalsLoaded
+    ) {
+      pendingMirrorSyncRef.current = true;
+      return;
+    }
+
+    pendingMirrorSyncRef.current = false;
     const timer = setTimeout(() => {
       MarqeiService.syncPublicBookingMirror(
         currentUid,
@@ -377,9 +556,25 @@ export default function App() {
         professionals,
         onlineBookingRequests
       );
-    }, 450);
+    }, 150);
     return () => clearTimeout(timer);
-  }, [isFirebaseLive, currentUid, businessAccess, settings, services, appointments, blockedTimes, professionals, onlineBookingRequests]);
+  }, [
+    isFirebaseLive,
+    currentUid,
+    isSubscriptionLoaded,
+    businessAccess,
+    isSettingsLoaded,
+    isAppointmentsLoaded,
+    isServicesLoaded,
+    isBlockedTimesLoaded,
+    isProfessionalsLoaded,
+    settings,
+    services,
+    appointments,
+    blockedTimes,
+    professionals,
+    onlineBookingRequests
+  ]);
 
   // ==================== MODO EQUIPE (STAFF MODE) LISTENERS ====================
   useEffect(() => {
@@ -1434,6 +1629,7 @@ export default function App() {
     workingDays: number[];
     startHour: string;
     endHour: string;
+    dayHoursJson?: string;
     slotStepMinutes: number;
     minAdvanceHours: number;
     maxDaysAhead: number;
@@ -1453,6 +1649,10 @@ export default function App() {
       bookingWorkingDays: formatWorkingDays(config.workingDays),
       bookingStartHour: config.startHour,
       bookingEndHour: config.endHour,
+      bookingDayHoursJson:
+        config.dayHoursJson !== undefined
+          ? config.dayHoursJson
+          : settings.bookingDayHoursJson || '',
       bookingSlotStepMinutes: config.slotStepMinutes,
       bookingMinAdvanceHours: config.minAdvanceHours,
       bookingMaxDaysAhead: config.maxDaysAhead,
@@ -1592,34 +1792,65 @@ export default function App() {
       commissionPercent: matchedProf ? matchedProf.commissionPercent : null
     });
 
-    setAppointments((prev) =>
-      prev.some((a) => a.id === savedAppt.id) ? prev : [savedAppt, ...prev]
+    const nextAppointments = appointments.some((a) => a.id === savedAppt.id)
+      ? appointments
+      : [savedAppt, ...appointments];
+    const now = Date.now();
+    const nextRequests = onlineBookingRequests.map((item) =>
+      item.id === req.id
+        ? {
+            ...item,
+            status: 'aprovado' as const,
+            appointmentId: savedAppt.id,
+            clientId: matchedClient!.id,
+            updatedAt: now
+          }
+        : item
     );
 
-    setOnlineBookingRequests((prev) =>
-      prev.map((item) =>
-        item.id === req.id
-          ? {
-              ...item,
-              status: 'aprovado',
-              appointmentId: savedAppt.id,
-              clientId: matchedClient!.id,
-              updatedAt: Date.now()
-            }
-          : item
-      )
-    );
+    decidedRequestsRef.current.set(req.id, {
+      status: 'aprovado',
+      appointmentId: savedAppt.id,
+      clientId: matchedClient.id,
+      updatedAt: now
+    });
 
-    await MarqeiService.pushBookingRequestDecision(
-      targetUid,
-      settings.bookingSlug || req.slug,
-      req.id,
-      {
+    setAppointments(nextAppointments);
+    setOnlineBookingRequests(nextRequests);
+
+    const requestSlug = settings.bookingSlug || req.slug;
+    if (!isSubscriptionLoaded) {
+      pendingRequestDecisionsRef.current.set(req.id, {
+        slug: requestSlug,
         status: 'aprovado',
         appointmentId: savedAppt.id,
         clientId: matchedClient.id
+      });
+      pendingMirrorSyncRef.current = true;
+    } else if (businessAccess) {
+      try {
+        await MarqeiService.pushBookingRequestDecision(
+          targetUid,
+          requestSlug,
+          req.id,
+          {
+            status: 'aprovado',
+            appointmentId: savedAppt.id,
+            clientId: matchedClient.id
+          }
+        );
+      } finally {
+        await MarqeiService.syncPublicBookingMirror(
+          targetUid,
+          settings,
+          services,
+          nextAppointments,
+          blockedTimes,
+          professionals,
+          nextRequests
+        );
       }
-    );
+    }
 
     return { ok: true, message: 'Agendamento aprovado e adicionado na agenda!' };
   };
@@ -1629,29 +1860,57 @@ export default function App() {
     if (!req) return;
     if (!currentUid) return;
     const targetUid = currentUid;
-
-    setOnlineBookingRequests((prev) =>
-      prev.map((item) =>
-        item.id === req.id
-          ? {
-              ...item,
-              status: 'recusado',
-              rejectionReason: reason || null,
-              updatedAt: Date.now()
-            }
-          : item
-      )
+    const now = Date.now();
+    const nextRequests = onlineBookingRequests.map((item) =>
+      item.id === req.id
+        ? {
+            ...item,
+            status: 'recusado' as const,
+            rejectionReason: reason || null,
+            updatedAt: now
+          }
+        : item
     );
 
-    await MarqeiService.pushBookingRequestDecision(
-      targetUid,
-      settings.bookingSlug || req.slug,
-      req.id,
-      {
+    decidedRequestsRef.current.set(req.id, {
+      status: 'recusado',
+      rejectionReason: reason || null,
+      updatedAt: now
+    });
+
+    setOnlineBookingRequests(nextRequests);
+
+    const requestSlug = settings.bookingSlug || req.slug;
+    if (!isSubscriptionLoaded) {
+      pendingRequestDecisionsRef.current.set(req.id, {
+        slug: requestSlug,
         status: 'recusado',
         rejectionReason: reason || null
+      });
+      pendingMirrorSyncRef.current = true;
+    } else if (businessAccess) {
+      try {
+        await MarqeiService.pushBookingRequestDecision(
+          targetUid,
+          requestSlug,
+          req.id,
+          {
+            status: 'recusado',
+            rejectionReason: reason || null
+          }
+        );
+      } finally {
+        await MarqeiService.syncPublicBookingMirror(
+          targetUid,
+          settings,
+          services,
+          appointments,
+          blockedTimes,
+          professionals,
+          nextRequests
+        );
       }
-    );
+    }
   };
 
   const handleAdminGrantPlanAccess = async (

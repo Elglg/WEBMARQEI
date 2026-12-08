@@ -207,6 +207,11 @@ export interface PublicBookingProfessional {
   photoDataUrl?: string;
 }
 
+export interface DayScheduleWindow {
+  startHour: string;
+  endHour: string;
+}
+
 export interface PublicBookingProfile {
   slug: string;
   ownerUid: string;
@@ -216,6 +221,7 @@ export interface PublicBookingProfile {
   workingDays: number[];
   startHour: string;
   endHour: string;
+  dayHours?: Record<string, DayScheduleWindow>;
   slotStepMinutes: number;
   minAdvanceHours: number;
   maxDaysAhead: number;
@@ -278,6 +284,7 @@ export interface BusinessSettings {
   bookingWorkingDays: string;
   bookingStartHour: string;
   bookingEndHour: string;
+  bookingDayHoursJson?: string;
   bookingSlotStepMinutes: number;
   bookingMinAdvanceHours: number;
   bookingMaxDaysAhead: number;

@@ -23,7 +23,9 @@ import {
 import {
   buildBookingUrl,
   formatMoney,
+  formatWeeklyScheduleSummary,
   isValidSlug,
+  parseWorkingDays,
   resolveBusinessLogoSrc
 } from '../utils/marqeiUtils';
 import {
@@ -350,7 +352,12 @@ export const OnboardingWizardModal: React.FC<OnboardingWizardModalProps> = ({
                   </p>
                   <p className="text-xs text-[#4A4A56] break-all mt-0.5">
                     {bookingActiveAndValid
-                      ? `${shareableUrl} • ${settings.bookingStartHour} às ${settings.bookingEndHour}`
+                      ? `${shareableUrl} • ${formatWeeklyScheduleSummary(
+                          parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'),
+                          settings.bookingStartHour,
+                          settings.bookingEndHour,
+                          settings.bookingDayHoursJson
+                        )}`
                       : 'Configure os dias, horário de abertura/fechamento e publique seu link.'}
                   </p>
                 </div>

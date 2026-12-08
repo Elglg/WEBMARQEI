@@ -11,16 +11,20 @@ import {
   Palette
 } from 'lucide-react';
 import { ErrorPopupToast } from './ErrorPopupToast';
-import { BusinessSettings } from '../types/marqei';
+import { BusinessSettings, DayScheduleWindow } from '../types/marqei';
 import {
   buildBookingUrl,
   DEFAULT_BOOKING_HOSTING_BASE_URL,
+  encodeDayHoursJson,
   generateDefaultSlug,
   generateRandomSlug,
   isValidHourMinute,
   isValidSlug,
+  parseDayHoursJson,
+  parseTimeMinutes,
   parseWorkingDays,
-  sanitizeSlug
+  sanitizeSlug,
+  weekdayNamePt
 } from '../utils/marqeiUtils';
 
 interface BookingLinkModalProps {
@@ -36,6 +40,7 @@ interface BookingLinkModalProps {
     workingDays: number[];
     startHour: string;
     endHour: string;
+    dayHoursJson?: string;
     slotStepMinutes: number;
     minAdvanceHours: number;
     maxDaysAhead: number;
@@ -73,6 +78,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const [workingDays, setWorkingDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
   const [startHour, setStartHour] = useState('08:00');
   const [endHour, setEndHour] = useState('19:00');
+  const [dayDrafts, setDayDrafts] = useState<Record<number, DayScheduleWindow>>({});
+  const [expandedDay, setExpandedDay] = useState<number | null>(null);
   const [slotStepMinutes, setSlotStepMinutes] = useState(30);
   const [minAdvanceHours, setMinAdvanceHours] = useState(2);
   const [maxDaysAhead, setMaxDaysAhead] = useState(30);
@@ -97,6 +104,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     setWorkingDays(parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'));
     setStartHour(settings.bookingStartHour || '08:00');
     setEndHour(settings.bookingEndHour || '19:00');
+    setDayDrafts(parseDayHoursJson(settings.bookingDayHoursJson));
+    setExpandedDay(null);
     setSlotStepMinutes(settings.bookingSlotStepMinutes || 30);
     setMinAdvanceHours(settings.bookingMinAdvanceHours ?? 2);
     setMaxDaysAhead(settings.bookingMaxDaysAhead || 30);
@@ -150,6 +159,14 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
       });
       return;
     }
+    if (parseTimeMinutes(endHour) <= parseTimeMinutes(startHour)) {
+      setErrorField('hours');
+      setErrorMsg('O horário de fechamento padrão deve ser após a abertura.');
+      requestAnimationFrame(() => {
+        hoursSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
     if (workingDays.length === 0) {
       setErrorField('days');
       setErrorMsg('Selecione pelo menos um dia de atendimento.');
@@ -159,14 +176,39 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
       return;
     }
 
+    const customOverrides: Record<number, DayScheduleWindow> = {};
+    for (const dayNum of workingDays.filter((d) => d >= 1 && d <= 7).sort((a, b) => a - b)) {
+      const draft = dayDrafts[dayNum];
+      if (!draft) continue;
+      const dStart = draft.startHour.trim();
+      const dEnd = draft.endHour.trim();
+      if (!isValidHourMinute(dStart) || !isValidHourMinute(dEnd)) {
+        setErrorField('hours');
+        setExpandedDay(dayNum);
+        setErrorMsg(`Informe abertura e fechamento válidos (HH:mm) para ${weekdayNamePt(dayNum)}.`);
+        return;
+      }
+      if (parseTimeMinutes(dEnd) <= parseTimeMinutes(dStart)) {
+        setErrorField('hours');
+        setExpandedDay(dayNum);
+        setErrorMsg(`Em ${weekdayNamePt(dayNum)}, o fechamento deve ser após a abertura.`);
+        return;
+      }
+      if (dStart !== startHour.trim() || dEnd !== endHour.trim()) {
+        customOverrides[dayNum] = { startHour: dStart, endHour: dEnd };
+      }
+    }
+    const dayHoursJson = encodeDayHoursJson(customOverrides);
+
     setIsSaving(true);
     try {
       await onSaveConfig({
         enabled,
         slug: cleanSlug,
         workingDays,
-        startHour,
-        endHour,
+        startHour: startHour.trim(),
+        endHour: endHour.trim(),
+        dayHoursJson,
         slotStepMinutes,
         minAdvanceHours,
         maxDaysAhead,
@@ -397,53 +439,229 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
             </div>
           </div>
 
-          {/* Horários */}
-          <div ref={hoursSectionRef} className="grid grid-cols-2 gap-3">
+          {/* Horários padrão */}
+          <div ref={hoursSectionRef} className="space-y-3">
             <div>
-              <label
-                className={`block text-xs font-semibold mb-1 ${
-                  errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
-                }`}
-              >
-                Abertura (HH:mm)
-              </label>
-              <input
-                type="time"
-                value={startHour}
-                onChange={(e) => {
-                  setStartHour(e.target.value);
-                  if (errorField === 'hours') {
-                    setErrorField(null);
-                    setErrorMsg('');
-                  }
-                }}
-                className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
-                  errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
-                }`}
-              />
+              <p className="text-xs font-bold text-[#0F0F12] mb-2">Horário padrão dos dias ativos</p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label
+                    className={`block text-xs font-semibold mb-1 ${
+                      errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
+                    }`}
+                  >
+                    Abertura (HH:mm)
+                  </label>
+                  <input
+                    type="time"
+                    value={startHour}
+                    onChange={(e) => {
+                      setStartHour(e.target.value);
+                      if (errorField === 'hours') {
+                        setErrorField(null);
+                        setErrorMsg('');
+                      }
+                    }}
+                    className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
+                      errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label
+                    className={`block text-xs font-semibold mb-1 ${
+                      errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
+                    }`}
+                  >
+                    Fechamento (HH:mm)
+                  </label>
+                  <input
+                    type="time"
+                    value={endHour}
+                    onChange={(e) => {
+                      setEndHour(e.target.value);
+                      if (errorField === 'hours') {
+                        setErrorField(null);
+                        setErrorMsg('');
+                      }
+                    }}
+                    className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
+                      errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
+                    }`}
+                  />
+                </div>
+              </div>
             </div>
-            <div>
-              <label
-                className={`block text-xs font-semibold mb-1 ${
-                  errorField === 'hours' ? 'text-[#C62828]' : 'text-[#26262E]'
-                }`}
-              >
-                Fechamento (HH:mm)
-              </label>
-              <input
-                type="time"
-                value={endHour}
-                onChange={(e) => {
-                  setEndHour(e.target.value);
-                  if (errorField === 'hours') {
-                    setErrorField(null);
-                    setErrorMsg('');
-                  }
-                }}
-                className={`w-full bg-white rounded-xl px-3 py-2 text-xs font-bold text-[#0F0F12] tabular-nums ${
-                  errorField === 'hours' ? 'border-2 border-[#C62828]' : 'border border-[#D6D6DC]'
-                }`}
-              />
+
+            {/* Horários por dia da semana */}
+            <div className="p-3.5 rounded-2xl bg-[#FAFAFC] border border-[#D6D6DC] space-y-2.5">
+              <div>
+                <p className="text-xs font-bold text-[#0F0F12]">Horários por dia da semana</p>
+                <p className="text-[11px] text-[#4A4A56] leading-snug mt-0.5">
+                  Toque em um dia aberto para definir um horário diferente do padrão (ex: Domingo das 08:00 às 14:00).
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                {[7, 1, 2, 3, 4, 5, 6].map((dayNum) => {
+                  const isOpen = workingDays.includes(dayNum);
+                  const customPair = dayDrafts[dayNum];
+                  const effectiveStart = customPair?.startHour || startHour;
+                  const effectiveEnd = customPair?.endHour || endHour;
+                  const isCustomized =
+                    Boolean(customPair) &&
+                    (customPair.startHour !== startHour || customPair.endHour !== endHour);
+                  const isExpanded = isOpen && expandedDay === dayNum;
+
+                  return (
+                    <div
+                      key={dayNum}
+                      className={`rounded-xl px-3 py-2 transition border ${
+                        isExpanded
+                          ? 'bg-white border-[#FF7A1A]/60 shadow-2xs'
+                          : 'bg-transparent border-[#D6D6DC]/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={!isOpen}
+                          onClick={() =>
+                            setExpandedDay((prev) => (prev === dayNum ? null : dayNum))
+                          }
+                          className={`flex-1 text-left min-w-0 py-0.5 ${
+                            isOpen ? 'cursor-pointer' : 'cursor-default'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-xs font-bold ${
+                                isOpen ? 'text-[#0F0F12]' : 'text-[#4A4A56]'
+                              }`}
+                            >
+                              {weekdayNamePt(dayNum)}
+                            </span>
+                            {isOpen && isCustomized && (
+                              <span className="px-2 py-0.5 rounded-full bg-[#FFF0E2] text-[#D95500] text-[10px] font-bold">
+                                Personalizado
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className={`text-[11px] tabular-nums ${
+                              !isOpen
+                                ? 'text-[#4A4A56]'
+                                : isCustomized
+                                ? 'text-[#D95500] font-semibold'
+                                : 'text-[#4A4A56]'
+                            }`}
+                          >
+                            {isOpen ? `${effectiveStart} – ${effectiveEnd}` : 'Fechado'}
+                          </p>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={isOpen}
+                          aria-label={`${weekdayNamePt(dayNum)} aberto`}
+                          onClick={() => {
+                            if (isOpen) {
+                              if (expandedDay === dayNum) setExpandedDay(null);
+                              setWorkingDays((prev) => prev.filter((d) => d !== dayNum));
+                            } else {
+                              setWorkingDays((prev) =>
+                                [...prev, dayNum].sort((a, b) => a - b)
+                              );
+                            }
+                            if (errorField === 'days') {
+                              setErrorField(null);
+                              setErrorMsg('');
+                            }
+                          }}
+                          className={`w-11 h-6 rounded-full transition relative cursor-pointer shrink-0 ${
+                            isOpen ? 'bg-[#FF7A1A]' : 'bg-[#B5B5C0]'
+                          }`}
+                        >
+                          <span
+                            className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
+                              isOpen ? 'left-5.5' : 'left-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      {isExpanded && (
+                        <div className="mt-2.5 pt-2.5 border-t border-gray-100 space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#26262E] mb-1">
+                                Abertura
+                              </label>
+                              <input
+                                type="time"
+                                value={effectiveStart}
+                                onChange={(e) => {
+                                  const nextStart = e.target.value;
+                                  setDayDrafts((prev) => ({
+                                    ...prev,
+                                    [dayNum]: { startHour: nextStart, endHour: effectiveEnd }
+                                  }));
+                                  if (errorField === 'hours') {
+                                    setErrorField(null);
+                                    setErrorMsg('');
+                                  }
+                                }}
+                                className="w-full bg-[#F6F6F8] border border-[#D6D6DC] rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#0F0F12] tabular-nums focus:outline-none focus:border-[#FF7A1A]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[#26262E] mb-1">
+                                Fechamento
+                              </label>
+                              <input
+                                type="time"
+                                value={effectiveEnd}
+                                onChange={(e) => {
+                                  const nextEnd = e.target.value;
+                                  setDayDrafts((prev) => ({
+                                    ...prev,
+                                    [dayNum]: { startHour: effectiveStart, endHour: nextEnd }
+                                  }));
+                                  if (errorField === 'hours') {
+                                    setErrorField(null);
+                                    setErrorMsg('');
+                                  }
+                                }}
+                                className="w-full bg-[#F6F6F8] border border-[#D6D6DC] rounded-lg px-2.5 py-1.5 text-xs font-bold text-[#0F0F12] tabular-nums focus:outline-none focus:border-[#FF7A1A]"
+                              />
+                            </div>
+                          </div>
+
+                          {isCustomized && (
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDayDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[dayNum];
+                                    return next;
+                                  });
+                                  setExpandedDay(null);
+                                }}
+                                className="text-[11px] font-bold text-[#D95500] hover:underline py-1 px-2 cursor-pointer"
+                              >
+                                Usar padrão ({startHour} – {endHour})
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
@@ -525,13 +743,18 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
               {showAdvancedHost ? 'Ocultar URL personalizada' : 'Usar URL personalizada (opcional)'}
             </button>
             {showAdvancedHost && (
-              <input
-                type="url"
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder={DEFAULT_BOOKING_HOSTING_BASE_URL}
-                className="mt-2 w-full bg-white border border-[#D6D6DC] rounded-xl px-3.5 py-2.5 text-xs text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A]"
-              />
+              <div className="mt-2 space-y-1.5">
+                <input
+                  type="url"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder={DEFAULT_BOOKING_HOSTING_BASE_URL}
+                  className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3.5 py-2.5 text-xs text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A]"
+                />
+                <p className="text-[11px] text-[#4A4A56] leading-snug">
+                  Padrão: {DEFAULT_BOOKING_HOSTING_BASE_URL} · deixe em branco para usar a hospedagem padrão na Vercel.
+                </p>
+              </div>
             )}
           </div>
 
