@@ -309,6 +309,10 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
           sub.userName || sub.userEmail || sub.userId
         }.`
       );
+    } catch (err: any) {
+      setAdminFeedback(
+        err?.message || 'Erro ao aplicar plano no Firebase. Verifique sua conexão e permissões.'
+      );
     } finally {
       setBusySubId(null);
     }
@@ -328,6 +332,10 @@ export const OwnerPanelModal: React.FC<OwnerPanelModalProps> = ({
         notes: manageNotes.trim() || undefined
       });
       setAdminFeedback(`Plano atualizado para ${selectedSub.userName || selectedSub.userEmail}.`);
+    } catch (err: any) {
+      setAdminFeedback(
+        err?.message || 'Erro ao atualizar plano no Firebase. Verifique sua conexão e permissões.'
+      );
     } finally {
       setBusySubId(null);
     }

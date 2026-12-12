@@ -52,14 +52,20 @@ import {
   toJpegDataUrl
 } from '../utils/marqeiUtils';
 
-export function friendlyFirestorePublishError(err: unknown): string {
+export function isPermissionDeniedError(err: unknown): boolean {
   const code = String((err as any)?.code || '').toLowerCase();
   const msg = String((err as any)?.message || err || '').toLowerCase();
-  if (
+  return (
     code.includes('permission-denied') ||
     msg.includes('permission-denied') ||
     msg.includes('missing or insufficient permissions')
-  ) {
+  );
+}
+
+export function friendlyFirestorePublishError(err: unknown): string {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  if (isPermissionDeniedError(err)) {
     return 'Permissão negada ao publicar link. Confirme se seu Plano Business está ativo e tente novamente.';
   }
   if (
@@ -81,6 +87,29 @@ export function friendlyFirestorePublishError(err: unknown): string {
     return (err as any).message;
   }
   return 'Não foi possível salvar e publicar o link no momento.';
+}
+
+function parseFirestoreMillis(val: unknown): number {
+  if (val === null || val === undefined) return 0;
+  if (val instanceof Timestamp) return val.toMillis();
+  if (typeof (val as any)?.toMillis === 'function') {
+    const ms = Number((val as any).toMillis());
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : 0;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return 0;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return Number.isFinite(n) ? n : 0;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage = 'Tempo limite excedido na conexão.'): Promise<T> {
@@ -165,8 +194,81 @@ export class MarqeiService {
   }
 
   private static getDb() {
-    const { db, isConfigured } = initializeMarqeiFirebase();
-    return { db, isConfigured };
+    const { db, auth, isConfigured } = initializeMarqeiFirebase();
+    return { db, auth, isConfigured };
+  }
+
+  private static async diagnosePublishPermissionDenied(
+    userId: string,
+    cleanSlug: string,
+    stage: 'settings' | 'public_booking'
+  ): Promise<string> {
+    const { db, auth, isConfigured } = this.getDb();
+    if (!isConfigured || !db) {
+      return 'Permissão negada ao publicar link. Conexão indisponível.';
+    }
+
+    const authUid = auth?.currentUser?.uid || '';
+    if (authUid && authUid !== userId) {
+      return 'Sessão divergente no navegador. Saia e entre novamente na sua conta para publicar o link.';
+    }
+
+    if (stage === 'public_booking' && isValidSlug(cleanSlug)) {
+      try {
+        const slugSnap = await withTimeout(
+          getDocFromServer(doc(db, 'public_booking', cleanSlug)),
+          6000,
+          ''
+        );
+        if (slugSnap.exists()) {
+          const existingOwner = String(slugSnap.data()?.ownerUid || '');
+          if (existingOwner && existingOwner !== userId) {
+            return `O endereço "?p=${cleanSlug}" já está reservado por outro estabelecimento. Clique em "Novo código" ou escolha outro identificador.`;
+          }
+        }
+      } catch (slugErr) {
+        if (isPermissionDeniedError(slugErr)) {
+          return `O endereço "?p=${cleanSlug}" já pertence a outra conta no servidor. Clique em "Novo código" ou escolha outro identificador.`;
+        }
+      }
+    }
+
+    try {
+      const subRef = doc(db, 'subscriptions', userId);
+      const subSnap = await withTimeout(getDocFromServer(subRef), 6000, '').catch(() =>
+        getDoc(subRef)
+      );
+      if (!subSnap.exists()) {
+        return `Permissão negada no servidor: assinatura não encontrada em subscriptions/${userId}. Peça ao suporte para liberar o Plano Business neste UID.`;
+      }
+      const raw = subSnap.data() as Record<string, any>;
+      const rawStatus = raw.status;
+      const rawPlanType = raw.planType;
+      if (rawStatus !== 'active' && rawStatus !== 'trial_business') {
+        return `Permissão negada no servidor: o status da assinatura neste UID (${userId}) está como "${String(rawStatus ?? 'vazio')}" (precisa estar "active" com Plano Business ou "trial_business").`;
+      }
+      if (rawStatus === 'active') {
+        if (typeof rawPlanType !== 'string' || !/^business/i.test(rawPlanType.trim())) {
+          return `Permissão negada no servidor: o plano registrado neste UID (${userId}) é "${String(rawPlanType ?? 'vazio')}" (não é Business).`;
+        }
+        if ('validUntil' in raw && raw.validUntil !== null && typeof raw.validUntil !== 'number') {
+          return `Permissão negada no servidor: a validade (validUntil) no banco está em formato inválido. Reaplique o Plano Business no Painel do Dono.`;
+        }
+        if (typeof raw.validUntil === 'number' && raw.validUntil > 0 && Date.now() > raw.validUntil) {
+          return `Permissão negada no servidor: o Plano Business deste UID expirou em ${new Date(raw.validUntil).toLocaleDateString('pt-BR')}.`;
+        }
+      } else {
+        if (typeof raw.trialEndDate !== 'number' || Date.now() > raw.trialEndDate) {
+          return `Permissão negada no servidor: o Teste Business deste UID expirou ou está sem data válida.`;
+        }
+      }
+
+      const targetLabel =
+        stage === 'settings' ? `users/${userId}/settings/1` : `public_booking/${cleanSlug}`;
+      return `Permissão negada pelo Firestore ao gravar em ${targetLabel}, mesmo com Plano Business ativo (${String(rawPlanType)} / ${String(rawStatus)}) no UID ${userId}. Verifique se o firestore.rules atualizado foi publicado no Firebase.`;
+    } catch {
+      return friendlyFirestorePublishError({ code: 'permission-denied' });
+    }
   }
 
   public static generateUUID(): string {
@@ -1043,7 +1145,7 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    const payload = {
+    const rawPayload = {
       ...settings,
       primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
       secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
@@ -1060,6 +1162,9 @@ export class MarqeiService {
       ownerUid: userId,
       updatedAt: Date.now()
     };
+    const payload = Object.fromEntries(
+      Object.entries(rawPayload).filter(([, value]) => value !== undefined)
+    );
     try {
       await withTimeout(
         setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true }),
@@ -1067,6 +1172,14 @@ export class MarqeiService {
         'Tempo limite excedido ao salvar configurações.'
       );
     } catch (e) {
+      if (isPermissionDeniedError(e)) {
+        const detail = await this.diagnosePublishPermissionDenied(
+          userId,
+          sanitizeSlug(settings.bookingSlug || ''),
+          'settings'
+        );
+        throw new Error(detail);
+      }
       throw new Error(friendlyFirestorePublishError(e));
     }
   }
@@ -1607,11 +1720,14 @@ export class MarqeiService {
             .filter((s) => s.name.trim().length > 0)
             .slice(0, 50)
             .map((s) => {
+              const safePrice = Number(s.price);
               const entry: Record<string, any> = {
-                id: s.id,
+                id: String(s.id || ''),
                 name: s.name.trim().slice(0, 100),
-                price: Math.max(0, Number(s.price) || 0),
-                durationMinutes: Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
+                price: Number.isFinite(safePrice) ? Math.max(0, safePrice) : 0,
+                durationMinutes: Math.round(
+                  Math.min(720, Math.max(5, Number(s.durationMinutes || s.duration) || 30))
+                )
               };
               const desc = (s.description || '').trim().slice(0, 240);
               if (desc) entry.description = desc;
@@ -1631,10 +1747,10 @@ export class MarqeiService {
             pendingRequests,
             professionals
           ).map((slot) => ({
-            date: slot.date,
-            startTime: slot.startTime,
-            durationMinutes: slot.durationMinutes,
-            professionalId: slot.professionalId
+            date: String(slot.date),
+            startTime: String(slot.startTime),
+            durationMinutes: Math.round(Math.max(5, Number(slot.durationMinutes) || 30)),
+            professionalId: String(slot.professionalId || '')
           }))
         : [];
 
@@ -1690,9 +1806,15 @@ export class MarqeiService {
         startHour,
         endHour,
         dayHours: dayHoursPayload,
-        slotStepMinutes: Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30)),
-        minAdvanceHours: Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours) || 2)),
-        maxDaysAhead: Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30)),
+        slotStepMinutes: Math.round(
+          Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30))
+        ),
+        minAdvanceHours: Math.round(
+          Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours ?? 2)))
+        ),
+        maxDaysAhead: Math.round(
+          Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30))
+        ),
         services: servicesPayload,
         busySlots: busySlotsPayload,
         professionals: professionalsPayload,
@@ -1717,9 +1839,31 @@ export class MarqeiService {
           'Tempo limite excedido ao publicar o link.'
         );
       } catch (e) {
-        console.warn('Erro ao sincronizar espelho público de agendamento:', e);
+        let finalError: unknown = e;
+        if (isPermissionDeniedError(e) && 'dayHours' in payload) {
+          try {
+            const { dayHours: _omitDayHours, ...legacyPayload } = payload;
+            await withTimeout(
+              setDoc(doc(db, 'public_booking', cleanSlug), legacyPayload),
+              15000,
+              'Tempo limite excedido ao publicar o link.'
+            );
+            return;
+          } catch (retryErr) {
+            finalError = retryErr;
+          }
+        }
+        console.warn('Erro ao sincronizar espelho público de agendamento:', finalError);
         if (options?.throwOnError) {
-          throw new Error(friendlyFirestorePublishError(e));
+          if (isPermissionDeniedError(finalError)) {
+            const detail = await this.diagnosePublishPermissionDenied(
+              userId,
+              cleanSlug,
+              'public_booking'
+            );
+            throw new Error(detail);
+          }
+          throw new Error(friendlyFirestorePublishError(finalError));
         }
       }
     });
@@ -2111,20 +2255,11 @@ export class MarqeiService {
         async (docSnap) => {
           if (docSnap.exists()) {
             const raw = docSnap.data() as Record<string, any>;
-            const parsedTrialStart =
-              raw.trialStartDate !== undefined && raw.trialStartDate !== null
-                ? Number(raw.trialStartDate)
-                : NaN;
-            const trialStartDate = Number.isFinite(parsedTrialStart)
-              ? parsedTrialStart
-              : Date.now();
-            const parsedTrialEnd =
-              raw.trialEndDate !== undefined && raw.trialEndDate !== null
-                ? Number(raw.trialEndDate)
-                : NaN;
-            const trialEndDate = Number.isFinite(parsedTrialEnd)
-              ? parsedTrialEnd
-              : trialStartDate + 7 * 86400000;
+            const parsedTrialStart = parseFirestoreMillis(raw.trialStartDate);
+            const trialStartDate = parsedTrialStart > 0 ? parsedTrialStart : Date.now();
+            const parsedTrialEnd = parseFirestoreMillis(raw.trialEndDate);
+            const trialEndDate =
+              parsedTrialEnd > 0 ? parsedTrialEnd : trialStartDate + 7 * 86400000;
             const sub: SubscriptionData = {
               userId: String(raw.userId || userId),
               userEmail: String(raw.userEmail || userMeta?.email || ''),
@@ -2133,11 +2268,11 @@ export class MarqeiService {
               planType: String(raw.planType || 'trial'),
               trialStartDate,
               trialEndDate,
-              validUntil: Number(raw.validUntil) || 0,
+              validUntil: parseFirestoreMillis(raw.validUntil),
               paymentReported: Boolean(raw.paymentReported),
-              paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+              paymentReportedAt: parseFirestoreMillis(raw.paymentReportedAt),
               notes: String(raw.notes || ''),
-              updatedAt: Number(raw.updatedAt) || Date.now()
+              updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
             };
             onData(sub);
 
@@ -2301,13 +2436,13 @@ export class MarqeiService {
         userName: String(raw.userName || ''),
         status: (raw.status as SubscriptionData['status']) || 'trial',
         planType: String(raw.planType || 'trial'),
-        trialStartDate: Number(raw.trialStartDate) || 0,
-        trialEndDate: Number(raw.trialEndDate) || 0,
-        validUntil: Number(raw.validUntil) || 0,
+        trialStartDate: parseFirestoreMillis(raw.trialStartDate),
+        trialEndDate: parseFirestoreMillis(raw.trialEndDate),
+        validUntil: parseFirestoreMillis(raw.validUntil),
         paymentReported: Boolean(raw.paymentReported),
-        paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+        paymentReportedAt: parseFirestoreMillis(raw.paymentReportedAt),
         notes: String(raw.notes || ''),
-        updatedAt: Number(raw.updatedAt) || Date.now()
+        updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
       };
       return { hasAccess: hasBusinessAccess(sub, isAdmin), subscription: sub };
     } catch (e) {
@@ -2371,6 +2506,7 @@ export class MarqeiService {
       await setDoc(
         doc(db, 'subscriptions', targetUserId),
         {
+          userId: targetUserId,
           status,
           planType,
           trialStartDate: now,
@@ -2390,6 +2526,7 @@ export class MarqeiService {
       await setDoc(
         doc(db, 'subscriptions', targetUserId),
         {
+          userId: targetUserId,
           status: 'active',
           planType,
           validUntil: 0,
@@ -2418,6 +2555,7 @@ export class MarqeiService {
     await setDoc(
       doc(db, 'subscriptions', targetUserId),
       {
+        userId: targetUserId,
         status: 'active',
         planType,
         validUntil: now + clampedDays * 86400000,

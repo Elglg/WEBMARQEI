@@ -1023,7 +1023,7 @@ export function isBusinessPlan(sub?: SubscriptionData | null): boolean {
   if (!sub) return false;
   const plan = (sub.planType || '').trim().toLowerCase();
   const status = (sub.status || '').trim().toLowerCase();
-  return /^business([_-].*)?$/.test(plan) || status === 'trial_business';
+  return /^business/.test(plan) || status === 'trial_business';
 }
 
 export function isSubscriptionActive(sub?: SubscriptionData | null): boolean {

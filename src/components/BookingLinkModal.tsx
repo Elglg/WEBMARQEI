@@ -14,6 +14,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { ErrorPopupToast } from './ErrorPopupToast';
+import { MarqeiService } from '../services/marqeiService';
 import { BusinessSettings, DayScheduleWindow } from '../types/marqei';
 import {
   buildBookingUrl,
@@ -94,6 +95,9 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const [errorField, setErrorField] = useState<'slug' | 'hours' | 'days' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isRotating, setIsRotating] = useState(false);
+  const [serverProbe, setServerProbe] = useState<'idle' | 'checking' | 'published' | 'missing'>(
+    'idle'
+  );
 
   const slugInputRef = useRef<HTMLInputElement | null>(null);
   const hoursSectionRef = useRef<HTMLDivElement | null>(null);
@@ -122,6 +126,31 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     setSharedFeedback(false);
   }, [isOpen, settings, userUid]);
 
+  useEffect(() => {
+    const targetSlug = sanitizeSlug(settings.bookingSlug || '');
+    if (!isOpen || !settings.onlineBookingEnabled || !isValidSlug(targetSlug)) {
+      setServerProbe('idle');
+      return;
+    }
+    let cancelled = false;
+    setServerProbe('checking');
+    MarqeiService.getPublicBookingOnceFromServer(targetSlug)
+      .then((remote) => {
+        if (cancelled) return;
+        const ok =
+          Boolean(remote) &&
+          Boolean(remote?.enabled) &&
+          (!userUid || !remote?.ownerUid || remote.ownerUid === userUid);
+        setServerProbe(ok ? 'published' : 'missing');
+      })
+      .catch(() => {
+        if (!cancelled) setServerProbe('missing');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, settings.bookingSlug, settings.onlineBookingEnabled, userUid]);
+
   if (!isOpen) return null;
 
   const cleanSlug = sanitizeSlug(slugText);
@@ -130,7 +159,8 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const savedSlug = sanitizeSlug(settings.bookingSlug || '');
   const savedEnabled = Boolean(settings.onlineBookingEnabled);
   const savedBaseUrl = (settings.bookingBaseUrl || '').trim();
-  const isPublishedOnServer = savedEnabled && isValidSlug(savedSlug);
+  const isPublishedOnServer =
+    savedEnabled && isValidSlug(savedSlug) && serverProbe === 'published';
   const hasUnsavedLinkChanges =
     enabled !== savedEnabled ||
     cleanSlug !== savedSlug ||
@@ -270,6 +300,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
         maxDaysAhead,
         baseUrl
       });
+      setServerProbe(enabled ? 'published' : 'idle');
       onClose();
     } catch (err: any) {
       setErrorMsg(
@@ -356,9 +387,17 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-bold text-[#0F0F12]">Seu link de agendamento</span>
-                {isPublishedOnServer && !hasUnsavedLinkChanges ? (
+                {serverProbe === 'checking' ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-gray-100 text-[#4A4A56] border border-gray-200">
+                    Verificando servidor...
+                  </span>
+                ) : isPublishedOnServer && !hasUnsavedLinkChanges ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                     Publicado e ativo
+                  </span>
+                ) : savedEnabled && serverProbe === 'missing' ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-50 text-red-700 border border-red-200">
+                    Não publicado no servidor
                   </span>
                 ) : isPublishedOnServer && hasUnsavedLinkChanges ? (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
@@ -387,7 +426,11 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
 
             {!canSharePublishedLink && (
               <p className="text-[11px] font-medium text-[#8A3400] bg-[#FFF0E2] border border-[#FF7A1A]/30 rounded-xl px-3 py-2 leading-snug">
-                {!isPublishedOnServer
+                {serverProbe === 'checking'
+                  ? 'Confirmando se o link já está ativo no servidor...'
+                  : savedEnabled && serverProbe === 'missing'
+                  ? 'Este endereço ainda não existe no servidor público (não foi publicado antes ou falhou). Clique em "Salvar e publicar link" abaixo para ativá-lo agora.'
+                  : !isPublishedOnServer
                   ? 'Prévia do endereço: ative "Ativar link público" e clique em Salvar e publicar link para liberar Copiar, Enviar e Abrir.'
                   : !enabled
                   ? 'Você desativou a chave acima. Clique em Salvar para confirmar ou mantenha ativado para compartilhar.'
