@@ -1023,7 +1023,7 @@ export function isBusinessPlan(sub?: SubscriptionData | null): boolean {
   if (!sub) return false;
   const plan = (sub.planType || '').trim().toLowerCase();
   const status = (sub.status || '').trim().toLowerCase();
-  return plan.startsWith('business') || status === 'trial_business';
+  return /^business([_-].*)?$/.test(plan) || status === 'trial_business';
 }
 
 export function isSubscriptionActive(sub?: SubscriptionData | null): boolean {
@@ -1234,13 +1234,20 @@ export function toJpegDataUrl(rawOrDataUrl?: string | null, maxChars = 150_000):
   if (/^https:\/\//i.test(trimmed)) {
     return trimmed.length <= maxChars ? trimmed : '';
   }
-  const normalized = /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(trimmed)
-    ? trimmed
-    : trimmed.startsWith('data:')
-    ? ''
-    : `data:image/jpeg;base64,${trimmed.replace(/\s+/g, '')}`;
+  let normalized = '';
+  const dataMatch = /^data\s*:\s*image\/(jpeg|jpg|png|webp)\s*;\s*base64\s*,\s*(.*)$/is.exec(trimmed);
+  if (dataMatch) {
+    const mimeSub = dataMatch[1].toLowerCase();
+    const b64Body = dataMatch[2].replace(/\s+/g, '');
+    normalized = b64Body ? `data:image/${mimeSub};base64,${b64Body}` : '';
+  } else if (/^data:/i.test(trimmed)) {
+    return '';
+  } else {
+    const b64Body = trimmed.replace(/\s+/g, '');
+    normalized = b64Body ? `data:image/jpeg;base64,${b64Body}` : '';
+  }
   if (!normalized || normalized.length > maxChars) return '';
-  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(normalized)
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(normalized)
     ? normalized
     : '';
 }

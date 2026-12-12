@@ -1635,12 +1635,26 @@ export default function App() {
     maxDaysAhead: number;
     baseUrl: string;
   }) => {
-    if (!currentUid) return;
-    if (!businessAccess) {
-      setBusinessUpgradeFeature('Agendamento por Link');
-      return;
+    if (!currentUid) {
+      throw new Error('Sessão expirada. Faça login novamente.');
     }
     const targetUid = currentUid;
+    let resolvedAccess = businessAccess;
+    if (!isSubscriptionLoaded || (!resolvedAccess && !subscription)) {
+      const resolved = await MarqeiService.resolveBusinessAccessFromServer(targetUid, isAdmin);
+      if (resolved.subscription) {
+        setSubscription(resolved.subscription);
+      }
+      setIsSubscriptionLoaded(true);
+      resolvedAccess = resolved.hasAccess;
+    }
+    if (!resolvedAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      throw new Error(
+        'Seu Plano Business ainda não foi confirmado no servidor. Tente novamente em instantes.'
+      );
+    }
+
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
       ...settings,
@@ -1659,8 +1673,8 @@ export default function App() {
       bookingBaseUrl: config.baseUrl.trim(),
       updatedAt: Date.now()
     };
-    setSettings(nextSettings);
-    await MarqeiService.updateSettings(targetUid, nextSettings, businessAccess);
+
+    await MarqeiService.updateSettings(targetUid, nextSettings, true);
     if (oldSlug && oldSlug !== config.slug) {
       await MarqeiService.rotatePublicBookingSlug(
         targetUid,
@@ -1670,7 +1684,8 @@ export default function App() {
         appointments,
         blockedTimes,
         professionals,
-        onlineBookingRequests
+        onlineBookingRequests,
+        { throwOnError: true }
       );
     } else {
       await MarqeiService.syncPublicBookingMirror(
@@ -1680,26 +1695,47 @@ export default function App() {
         appointments,
         blockedTimes,
         professionals,
-        onlineBookingRequests
+        onlineBookingRequests,
+        { throwOnError: true }
       );
     }
+
+    setSettings(nextSettings);
+    showInfoToast(
+      config.enabled
+        ? 'Link de agendamento ativado e publicado!'
+        : 'Configurações salvas. Link desativado.'
+    );
   };
 
   const handleRotateBookingSlug = async (newSlug: string) => {
-    if (!currentUid) return;
-    if (!businessAccess) {
-      setBusinessUpgradeFeature('Agendamento por Link');
-      return;
+    if (!currentUid) {
+      throw new Error('Sessão expirada. Faça login novamente.');
     }
     const targetUid = currentUid;
+    let resolvedAccess = businessAccess;
+    if (!isSubscriptionLoaded || (!resolvedAccess && !subscription)) {
+      const resolved = await MarqeiService.resolveBusinessAccessFromServer(targetUid, isAdmin);
+      if (resolved.subscription) {
+        setSubscription(resolved.subscription);
+      }
+      setIsSubscriptionLoaded(true);
+      resolvedAccess = resolved.hasAccess;
+    }
+    if (!resolvedAccess) {
+      setBusinessUpgradeFeature('Agendamento por Link');
+      throw new Error(
+        'Seu Plano Business ainda não foi confirmado no servidor. Tente novamente em instantes.'
+      );
+    }
+
     const oldSlug = settings.bookingSlug || '';
     const nextSettings: BusinessSettings = {
       ...settings,
       bookingSlug: newSlug,
       updatedAt: Date.now()
     };
-    setSettings(nextSettings);
-    await MarqeiService.updateSettings(targetUid, nextSettings, businessAccess);
+    await MarqeiService.updateSettings(targetUid, nextSettings, true);
     await MarqeiService.rotatePublicBookingSlug(
       targetUid,
       oldSlug,
@@ -1708,8 +1744,11 @@ export default function App() {
       appointments,
       blockedTimes,
       professionals,
-      onlineBookingRequests
+      onlineBookingRequests,
+      { throwOnError: true }
     );
+    setSettings(nextSettings);
+    showInfoToast('Novo código do link gerado e publicado!');
   };
 
   const handleApproveBookingRequest = async (

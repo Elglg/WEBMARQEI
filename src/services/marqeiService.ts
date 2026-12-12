@@ -38,6 +38,7 @@ import {
   encodeAppointmentServices,
   encodeDayHoursJson,
   fitPublicBookingPayloadToBudget,
+  hasBusinessAccess,
   IMAGE_LIMITS,
   isValidHourMinute,
   isValidSlug,
@@ -50,6 +51,37 @@ import {
   sanitizeSlug,
   toJpegDataUrl
 } from '../utils/marqeiUtils';
+
+export function friendlyFirestorePublishError(err: unknown): string {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  if (
+    code.includes('permission-denied') ||
+    msg.includes('permission-denied') ||
+    msg.includes('missing or insufficient permissions')
+  ) {
+    return 'Permissão negada ao publicar link. Confirme se seu Plano Business está ativo e tente novamente.';
+  }
+  if (
+    code.includes('unavailable') ||
+    msg.includes('unavailable') ||
+    msg.includes('offline') ||
+    msg.includes('network')
+  ) {
+    return 'Sem conexão com o servidor. Verifique sua internet e tente novamente.';
+  }
+  if (
+    code.includes('deadline-exceeded') ||
+    msg.includes('tempo limite') ||
+    msg.includes('timeout')
+  ) {
+    return 'Tempo limite excedido ao publicar o link. Verifique sua conexão e tente novamente.';
+  }
+  if ((err as any)?.message && typeof (err as any).message === 'string') {
+    return (err as any).message;
+  }
+  return 'Não foi possível salvar e publicar o link no momento.';
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage = 'Tempo limite excedido na conexão.'): Promise<T> {
   let timerId: ReturnType<typeof setTimeout> | null = null;
@@ -1028,7 +1060,15 @@ export class MarqeiService {
       ownerUid: userId,
       updatedAt: Date.now()
     };
-    await setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true });
+    try {
+      await withTimeout(
+        setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true }),
+        15000,
+        'Tempo limite excedido ao salvar configurações.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestorePublishError(e));
+    }
   }
 
   // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
@@ -1540,14 +1580,25 @@ export class MarqeiService {
     appointments: Appointment[],
     blockedTimes: BlockedTime[],
     professionals: Professional[],
-    pendingRequests: OnlineBookingRequest[] = []
+    pendingRequests: OnlineBookingRequest[] = [],
+    options?: { throwOnError?: boolean }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
-    if (!isValidSlug(cleanSlug)) return;
+    if (!isValidSlug(cleanSlug)) {
+      if (options?.throwOnError) {
+        throw new Error('Endereço do link inválido.');
+      }
+      return;
+    }
 
     const { db, isConfigured } = this.getDb();
-    if (!isConfigured || !db) return;
+    if (!isConfigured || !db) {
+      if (options?.throwOnError) {
+        throw new Error('Conexão com o servidor indisponível.');
+      }
+      return;
+    }
 
     return this.enqueueMirrorSync(userId, async () => {
       const enabled = Boolean(settings.onlineBookingEnabled);
@@ -1604,18 +1655,16 @@ export class MarqeiService {
             })
         : [];
 
-      const startHour = isValidHourMinute(settings.bookingStartHour || '')
+      let startHour = isValidHourMinute(settings.bookingStartHour || '')
         ? settings.bookingStartHour.trim()
         : '08:00';
-      const rawEndHour = isValidHourMinute(settings.bookingEndHour || '')
+      let endHour = isValidHourMinute(settings.bookingEndHour || '')
         ? settings.bookingEndHour.trim()
         : '19:00';
-      const endHour =
-        parseTimeMinutes(rawEndHour) > parseTimeMinutes(startHour)
-          ? rawEndHour
-          : parseTimeMinutes('19:00') > parseTimeMinutes(startHour)
-          ? '19:00'
-          : '23:59';
+      if (parseTimeMinutes(endHour) <= parseTimeMinutes(startHour)) {
+        startHour = '08:00';
+        endHour = '19:00';
+      }
       const workingDays = parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6');
       const dayHoursPayload = buildPublicDayHoursPayload(
         workingDays,
@@ -1662,9 +1711,16 @@ export class MarqeiService {
       fitPublicBookingPayloadToBudget(payload);
 
       try {
-        await setDoc(doc(db, 'public_booking', cleanSlug), payload);
+        await withTimeout(
+          setDoc(doc(db, 'public_booking', cleanSlug), payload),
+          15000,
+          'Tempo limite excedido ao publicar o link.'
+        );
       } catch (e) {
         console.warn('Erro ao sincronizar espelho público de agendamento:', e);
+        if (options?.throwOnError) {
+          throw new Error(friendlyFirestorePublishError(e));
+        }
       }
     });
   }
@@ -1677,7 +1733,8 @@ export class MarqeiService {
     appointments: Appointment[],
     blockedTimes: BlockedTime[],
     professionals: Professional[],
-    pendingRequests: OnlineBookingRequest[] = []
+    pendingRequests: OnlineBookingRequest[] = [],
+    options?: { throwOnError?: boolean }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     await this.syncPublicBookingMirror(
@@ -1687,7 +1744,8 @@ export class MarqeiService {
       appointments,
       blockedTimes,
       professionals,
-      pendingRequests
+      pendingRequests,
+      { throwOnError: options?.throwOnError ?? true }
     );
     const cleanOld = sanitizeSlug(oldSlug);
     const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
@@ -1696,7 +1754,11 @@ export class MarqeiService {
       if (isConfigured && db) {
         await this.enqueueMirrorSync(userId, async () => {
           try {
-            await deleteDoc(doc(db, 'public_booking', cleanOld));
+            await withTimeout(
+              deleteDoc(doc(db, 'public_booking', cleanOld)),
+              10000,
+              'Tempo limite excedido ao remover link antigo.'
+            );
           } catch (e) {
             console.warn('Não foi possível remover slug anterior:', e);
           }
@@ -1709,7 +1771,7 @@ export class MarqeiService {
     slug: string,
     callbacks: {
       onData: (profile: PublicBookingProfile | null, reason?: 'missing' | 'disabled') => void;
-      onError?: (err: unknown) => void;
+      onError?: (err: unknown, reason?: 'permission-denied' | 'error') => void;
     }
   ) {
     const cleanSlug = sanitizeSlug(slug || '');
@@ -1789,8 +1851,14 @@ export class MarqeiService {
         }
         callbacks.onData(parsed);
       },
-      (err) => {
-        callbacks.onError?.(err);
+      (err: any) => {
+        const code = String(err?.code || '').toLowerCase();
+        const msg = String(err?.message || '').toLowerCase();
+        const isPerm =
+          code.includes('permission-denied') ||
+          msg.includes('permission-denied') ||
+          msg.includes('insufficient permissions');
+        callbacks.onError?.(err, isPerm ? 'permission-denied' : 'error');
       }
     );
   }
@@ -2199,6 +2267,51 @@ export class MarqeiService {
     } catch (e) {
       console.warn('Erro ao consultar assinatura:', e);
       return null;
+    }
+  }
+
+  public static async resolveBusinessAccessFromServer(
+    userId: string,
+    isAdmin = false
+  ): Promise<{ hasAccess: boolean; subscription: SubscriptionData | null }> {
+    if (isAdmin) {
+      const sub = await this.getSubscriptionOnce(userId);
+      return { hasAccess: true, subscription: sub };
+    }
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db || !userId) {
+      return { hasAccess: false, subscription: null };
+    }
+    try {
+      const ref = doc(db, 'subscriptions', userId);
+      const snap = await withTimeout(
+        getDocFromServer(ref),
+        10000,
+        'Tempo limite excedido ao validar Plano Business.'
+      ).catch(() =>
+        withTimeout(getDoc(ref), 5000, 'Tempo limite excedido ao validar Plano Business.')
+      );
+      if (!snap.exists()) {
+        return { hasAccess: false, subscription: null };
+      }
+      const raw = snap.data() as Record<string, any>;
+      const sub: SubscriptionData = {
+        userId: String(raw.userId || userId),
+        userEmail: String(raw.userEmail || ''),
+        userName: String(raw.userName || ''),
+        status: (raw.status as SubscriptionData['status']) || 'trial',
+        planType: String(raw.planType || 'trial'),
+        trialStartDate: Number(raw.trialStartDate) || 0,
+        trialEndDate: Number(raw.trialEndDate) || 0,
+        validUntil: Number(raw.validUntil) || 0,
+        paymentReported: Boolean(raw.paymentReported),
+        paymentReportedAt: Number(raw.paymentReportedAt) || 0,
+        notes: String(raw.notes || ''),
+        updatedAt: Number(raw.updatedAt) || Date.now()
+      };
+      return { hasAccess: hasBusinessAccess(sub, isAdmin), subscription: sub };
+    } catch (e) {
+      throw new Error(friendlyFirestorePublishError(e));
     }
   }
 

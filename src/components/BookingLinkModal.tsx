@@ -8,7 +8,10 @@ import {
   RefreshCw,
   BellRing,
   ChevronRight,
-  Palette
+  Palette,
+  Share2,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 import { ErrorPopupToast } from './ErrorPopupToast';
 import { BusinessSettings, DayScheduleWindow } from '../types/marqei';
@@ -86,9 +89,11 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const [baseUrl, setBaseUrl] = useState('');
   const [showAdvancedHost, setShowAdvancedHost] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [sharedFeedback, setSharedFeedback] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorField, setErrorField] = useState<'slug' | 'hours' | 'days' | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
 
   const slugInputRef = useRef<HTMLInputElement | null>(null);
   const hoursSectionRef = useRef<HTMLDivElement | null>(null);
@@ -114,6 +119,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     setErrorMsg('');
     setErrorField(null);
     setCopied(false);
+    setSharedFeedback(false);
   }, [isOpen, settings, userUid]);
 
   if (!isOpen) return null;
@@ -121,20 +127,70 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   const cleanSlug = sanitizeSlug(slugText);
   const slugValid = isValidSlug(cleanSlug);
   const shareableUrl = buildBookingUrl(cleanSlug, baseUrl);
+  const savedSlug = sanitizeSlug(settings.bookingSlug || '');
+  const savedEnabled = Boolean(settings.onlineBookingEnabled);
+  const savedBaseUrl = (settings.bookingBaseUrl || '').trim();
+  const isPublishedOnServer = savedEnabled && isValidSlug(savedSlug);
+  const hasUnsavedLinkChanges =
+    enabled !== savedEnabled ||
+    cleanSlug !== savedSlug ||
+    baseUrl.trim() !== savedBaseUrl;
+  const canSharePublishedLink =
+    isPublishedOnServer &&
+    !hasUnsavedLinkChanges &&
+    slugValid &&
+    Boolean(shareableUrl) &&
+    !isSaving &&
+    !isRotating;
 
   const handleCopy = () => {
-    if (!shareableUrl) return;
+    if (!canSharePublishedLink) return;
     navigator.clipboard.writeText(shareableUrl);
     setCopied(true);
     onLinkShared?.();
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleShare = async () => {
+    if (!canSharePublishedLink) return;
+    const shareTitle = settings.businessName
+      ? `${settings.businessName} — Agendamento Online`
+      : 'Agendamento Online';
+    const shareText = `Agende seu horário online em ${settings.businessName || 'nosso espaço'}:`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: shareTitle, text: shareText, url: shareableUrl });
+        setSharedFeedback(true);
+        onLinkShared?.();
+        setTimeout(() => setSharedFeedback(false), 2000);
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    navigator.clipboard.writeText(shareableUrl);
+    setSharedFeedback(true);
+    onLinkShared?.();
+    setTimeout(() => setSharedFeedback(false), 2000);
+  };
+
   const handleRegenerate = async () => {
+    if (isSaving || isRotating) return;
     const next = generateRandomSlug(settings.businessName);
-    setSlugText(next);
+    setErrorMsg('');
     if (settings.bookingSlug && isValidSlug(settings.bookingSlug)) {
-      await onRotateSlug(next);
+      setIsRotating(true);
+      setSlugText(next);
+      try {
+        await onRotateSlug(next);
+      } catch (err: any) {
+        setSlugText(settings.bookingSlug);
+        setErrorMsg(err?.message || 'Não foi possível gerar e publicar o novo link.');
+      } finally {
+        setIsRotating(false);
+      }
+    } else {
+      setSlugText(next);
     }
   };
 
@@ -215,6 +271,11 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
         baseUrl
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(
+        err?.message ||
+          'Não foi possível salvar e publicar o link. Verifique sua conexão e tente novamente.'
+      );
     } finally {
       setIsSaving(false);
     }
@@ -237,8 +298,9 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
           </div>
           <button
             type="button"
+            disabled={isSaving || isRotating}
             onClick={onClose}
-            className="min-h-[40px] min-w-[40px] rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center cursor-pointer"
+            className="min-h-[40px] min-w-[40px] rounded-full text-gray-400 hover:text-gray-700 hover:bg-gray-100 flex items-center justify-center cursor-pointer disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -291,15 +353,31 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
 
           {/* Link Preview */}
           <div className="p-4 rounded-2xl bg-[#F6F6F8] border border-[#D6D6DC] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#0F0F12]">Seu link de agendamento</span>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-bold text-[#0F0F12]">Seu link de agendamento</span>
+                {isPublishedOnServer && !hasUnsavedLinkChanges ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    Publicado e ativo
+                  </span>
+                ) : isPublishedOnServer && hasUnsavedLinkChanges ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                    Alterações não publicadas
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-gray-200/80 text-[#4A4A56] border border-gray-300">
+                    Não publicado (prévia)
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={handleRegenerate}
-                className="text-xs font-bold text-[#D95500] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                disabled={isSaving || isRotating}
+                className="text-xs font-bold text-[#D95500] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Novo código</span>
+                <RefreshCw className={`w-3.5 h-3.5 ${isRotating ? 'animate-spin' : ''}`} />
+                <span>{isRotating ? 'Atualizando...' : 'Novo código'}</span>
               </button>
             </div>
 
@@ -307,35 +385,60 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
               {shareableUrl || 'Defina um identificador válido abaixo'}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            {!canSharePublishedLink && (
+              <p className="text-[11px] font-medium text-[#8A3400] bg-[#FFF0E2] border border-[#FF7A1A]/30 rounded-xl px-3 py-2 leading-snug">
+                {!isPublishedOnServer
+                  ? 'Prévia do endereço: ative "Ativar link público" e clique em Salvar e publicar link para liberar Copiar, Enviar e Abrir.'
+                  : !enabled
+                  ? 'Você desativou a chave acima. Clique em Salvar para confirmar ou mantenha ativado para compartilhar.'
+                  : 'Você alterou o endereço. Clique em Salvar e publicar link para confirmar no servidor antes de compartilhar.'}
+              </p>
+            )}
+
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={handleCopy}
-                disabled={!shareableUrl}
-                className="py-2.5 px-3 rounded-xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                disabled={!canSharePublishedLink}
+                className="py-2.5 px-2.5 rounded-xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
               >
-                {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'Link copiado!' : 'Copiar link'}</span>
+                {copied ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
+                <span>{copied ? 'Copiado!' : 'Copiar'}</span>
               </button>
 
-              {shareableUrl ? (
+              <button
+                type="button"
+                onClick={handleShare}
+                disabled={!canSharePublishedLink}
+                className="py-2.5 px-2.5 rounded-xl bg-white hover:bg-gray-50 border border-[#D6D6DC] text-[#0F0F12] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                {sharedFeedback ? (
+                  <Check className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{sharedFeedback ? 'Enviado!' : 'Enviar'}</span>
+              </button>
+
+              {canSharePublishedLink ? (
                 <a
                   href={shareableUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   onClick={() => onLinkShared?.()}
-                  className="py-2.5 px-3 rounded-xl bg-white hover:bg-gray-50 border border-[#D6D6DC] text-[#0F0F12] font-bold text-xs flex items-center justify-center gap-1.5 transition"
+                  className="py-2.5 px-2.5 rounded-xl bg-white hover:bg-gray-50 border border-[#D6D6DC] text-[#0F0F12] font-bold text-xs flex items-center justify-center gap-1.5 transition"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Abrir página</span>
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Abrir</span>
                 </a>
               ) : (
                 <button
                   type="button"
                   disabled
-                  className="py-2.5 px-3 rounded-xl bg-white border border-[#D6D6DC] text-gray-400 font-bold text-xs opacity-50"
+                  className="py-2.5 px-2.5 rounded-xl bg-white border border-[#D6D6DC] text-gray-400 font-bold text-xs flex items-center justify-center gap-1.5 opacity-45 cursor-not-allowed"
                 >
-                  Abrir página
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span>Abrir</span>
                 </button>
               )}
             </div>
@@ -758,16 +861,28 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
             )}
           </div>
 
+          {errorMsg && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2 text-xs font-semibold text-red-700">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
           <button
             type="submit"
-            disabled={isSaving}
-            className="w-full min-h-[48px] py-3 rounded-2xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer disabled:opacity-50"
+            disabled={isSaving || isRotating}
+            className="w-full min-h-[48px] py-3 rounded-2xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer disabled:opacity-60 flex items-center justify-center gap-2"
           >
-            {isSaving
-              ? 'Sincronizando...'
-              : enabled
-              ? 'Salvar e publicar link'
-              : 'Salvar (manter link desativado)'}
+            {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>
+              {isSaving
+                ? enabled
+                  ? 'Publicando link...'
+                  : 'Salvando...'
+                : enabled
+                ? 'Salvar e publicar link'
+                : 'Salvar (manter link desativado)'}
+            </span>
           </button>
         </form>
       </div>

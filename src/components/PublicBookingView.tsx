@@ -74,9 +74,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
   const cleanSlug = useMemo(() => sanitizeSlug(slug), [slug]);
   const [profile, setProfile] = useState<PublicBookingProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [unavailableReason, setUnavailableReason] = useState<'missing' | 'disabled' | 'error' | null>(
-    null
-  );
+  const [unavailableReason, setUnavailableReason] = useState<
+    'missing' | 'disabled' | 'permission-denied' | 'error' | null
+  >(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // Booking flow state
@@ -141,11 +141,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
         setProfile(data);
         setUnavailableReason(null);
       },
-      onError: () => {
+      onError: (_err, reason) => {
         resolved = true;
         clearTimeout(initialLoadTimer);
         setLoading(false);
-        setUnavailableReason('error');
+        setUnavailableReason(reason === 'permission-denied' ? 'permission-denied' : 'error');
       }
     });
     return () => {
@@ -567,17 +567,21 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({ slug }) =>
           </div>
           <h1 className="text-xl font-extrabold" style={{ color: theme.text }}>
             {unavailableReason === 'disabled'
-              ? 'Agenda online temporariamente pausada'
+              ? 'Agendamento desativado'
+              : unavailableReason === 'permission-denied'
+              ? 'Agendamento indisponível'
               : unavailableReason === 'error'
-              ? 'Não foi possível carregar esta página'
-              : 'Página de agendamento não encontrada'}
+              ? 'Não foi possível carregar'
+              : 'Link indisponível no momento'}
           </h1>
           <p className="text-xs leading-relaxed" style={{ color: theme.textSoft }}>
             {unavailableReason === 'disabled'
-              ? 'O estabelecimento desativou os agendamentos pelo link no momento. Entre em contato diretamente com o espaço.'
+              ? 'O estabelecimento desativou os agendamentos por este link no momento. Entre em contato diretamente com o local.'
+              : unavailableReason === 'permission-denied'
+              ? 'Este link está temporariamente desativado ou aguardando confirmação do estabelecimento.'
               : unavailableReason === 'error'
               ? 'Verifique sua conexão com a internet e tente novamente.'
-              : 'Verifique se o endereço digitado está correto ou peça o link atualizado ao estabelecimento.'}
+              : 'O estabelecimento ainda não finalizou a publicação ou o link está desativado. Tente novamente em instantes.'}
           </p>
           <button
             type="button"
