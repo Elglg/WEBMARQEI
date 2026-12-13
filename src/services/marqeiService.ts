@@ -33,6 +33,7 @@ import {
 } from '../types/marqei';
 import {
   buildPublicDayHoursPayload,
+  compressDataUrlToMaxChars,
   computeFutureBusySlots,
   decodeGalleryJson,
   encodeAppointmentServices,
@@ -171,7 +172,12 @@ function normalizeDateIso(rawDate: any, fallbackTimestamp?: number): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-export type PublicMirrorSyncResult = 'full' | 'no-day-hours' | 'legacy-minimal' | 'skipped';
+export type PublicMirrorSyncResult =
+  | 'full'
+  | 'no-day-hours'
+  | 'colors-no-images'
+  | 'legacy-minimal'
+  | 'skipped';
 
 export class MarqeiService {
   private static mirrorSyncChains = new Map<string, Promise<unknown>>();
@@ -1798,12 +1804,19 @@ export class MarqeiService {
         settings.bookingDayHoursJson
       );
 
-      const galleryDataUrls = enabled
-        ? decodeGalleryJson(settings.galleryPhotosJson)
-            .map((raw) => toJpegDataUrl(raw, 135_000))
-            .filter(Boolean)
-            .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
+      const rawGallery = enabled
+        ? decodeGalleryJson(settings.galleryPhotosJson).slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
         : [];
+      const galleryDataUrls = (
+        await Promise.all(rawGallery.map((raw) => compressDataUrlToMaxChars(raw, 36_000, 480)))
+      ).filter(Boolean);
+
+      const safeLogoDataUrl = enabled
+        ? await compressDataUrlToMaxChars(settings.businessLogoBase64, 28_000, 224)
+        : '';
+      const safeCoverDataUrl = enabled
+        ? await compressDataUrlToMaxChars(settings.coverPhotoBase64, 48_000, 640)
+        : '';
 
       const rawStep = Number(settings.bookingSlotStepMinutes);
       const safeSlotStep = Number.isFinite(rawStep)
@@ -1840,14 +1853,14 @@ export class MarqeiService {
         primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
         secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
         backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
-        logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 155_000) : '',
-        coverPhotoDataUrl: enabled ? toJpegDataUrl(settings.coverPhotoBase64, 175_000) : '',
         address: enabled ? (settings.businessAddress || '').trim().slice(0, 160) : '',
         whatsapp: enabled ? (settings.businessWhatsapp || '').trim().slice(0, 32) : '',
         instagram: enabled ? normalizeInstagramHandleOrUrl(settings.businessInstagram) : '',
-        galleryPhotos: galleryDataUrls,
         updatedAt: serverTimestamp()
       };
+      if (safeLogoDataUrl) payload.logoDataUrl = safeLogoDataUrl;
+      if (safeCoverDataUrl) payload.coverPhotoDataUrl = safeCoverDataUrl;
+      if (galleryDataUrls.length > 0) payload.galleryPhotos = galleryDataUrls;
 
       fitPublicBookingPayloadToBudget(payload);
 
@@ -1859,6 +1872,11 @@ export class MarqeiService {
         );
         return 'full';
       } catch (e) {
+        console.warn(
+          '[MARQEI] syncPublicBookingMirror Tier 1 falhou:',
+          (e as any)?.code || '',
+          (e as any)?.message || e
+        );
         let finalError: unknown = e;
         if (isPermissionDeniedError(e)) {
           // Fallback 1: regras intermediárias (c1eafa4) sem campo dayHours
@@ -1876,16 +1894,26 @@ export class MarqeiService {
             }
           }
 
-          // Fallback 1b: Vitrine compacta (cores + contatos + logo reduzida, sem capa/galeria)
+          // Fallback 1b: Vitrine compacta (cores + contatos + logo ultracompacta, omitindo capa/galeria)
           if (isPermissionDeniedError(finalError)) {
             try {
-              const { dayHours: _omitDayHours2, ...legacyBase } = payload;
+              const {
+                dayHours: _omitDayHours2,
+                coverPhotoDataUrl: _omitCover2,
+                galleryPhotos: _omitGallery2,
+                ...legacyBase
+              } = payload;
+              const compactLogo = enabled
+                ? await compressDataUrlToMaxChars(settings.businessLogoBase64, 12_000, 150)
+                : '';
               const compactVitrinePayload: Record<string, any> = {
-                ...legacyBase,
-                logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 95_000) : '',
-                coverPhotoDataUrl: '',
-                galleryPhotos: []
+                ...legacyBase
               };
+              if (compactLogo) {
+                compactVitrinePayload.logoDataUrl = compactLogo;
+              } else {
+                delete compactVitrinePayload.logoDataUrl;
+              }
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), compactVitrinePayload),
                 15000,
@@ -1894,6 +1922,27 @@ export class MarqeiService {
               return 'no-day-hours';
             } catch (compactErr) {
               finalError = compactErr;
+            }
+          }
+
+          // Fallback 1c: Vitrine sem imagens (mantém cores e contatos omitindo campos de imagem)
+          if (isPermissionDeniedError(finalError)) {
+            try {
+              const {
+                dayHours: _omitDayHours3,
+                logoDataUrl: _omitLogo3,
+                coverPhotoDataUrl: _omitCover3,
+                galleryPhotos: _omitGallery3,
+                ...vitrineNoImagesPayload
+              } = payload;
+              await withTimeout(
+                setDoc(doc(db, 'public_booking', cleanSlug), vitrineNoImagesPayload),
+                15000,
+                'Tempo limite excedido ao publicar o link.'
+              );
+              return 'colors-no-images';
+            } catch (noImgErr) {
+              finalError = noImgErr;
             }
           }
 

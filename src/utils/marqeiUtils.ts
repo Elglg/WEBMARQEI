@@ -38,12 +38,12 @@ export const STOREFRONT_BG_PALETTE = [
 ];
 
 export const IMAGE_LIMITS = {
-  LOGO_MAX_SIZE: 256,
-  LOGO_MAX_BYTES: 90_000,
-  COVER_MAX_SIZE: 760,
-  COVER_MAX_BYTES: 60_000,
-  GALLERY_MAX_SIZE: 560,
-  GALLERY_MAX_BYTES: 45_000,
+  LOGO_MAX_SIZE: 224,
+  LOGO_MAX_BYTES: 28_000,
+  COVER_MAX_SIZE: 680,
+  COVER_MAX_BYTES: 48_000,
+  GALLERY_MAX_SIZE: 480,
+  GALLERY_MAX_BYTES: 36_000,
   THUMBNAIL_MAX_SIZE: 480,
   THUMBNAIL_MAX_BYTES: 34_000,
   SERVICE_PHOTO_MAX_WIDTH: 640,
@@ -1250,6 +1250,81 @@ export function toJpegDataUrl(rawOrDataUrl?: string | null, maxChars = 150_000):
   return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(normalized)
     ? normalized
     : '';
+}
+
+export async function compressDataUrlToMaxChars(
+  rawOrDataUrl?: string | null,
+  maxChars = 28_000,
+  maxDim = 224
+): Promise<string> {
+  const trimmed = (rawOrDataUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^https:\/\//i.test(trimmed)) {
+    return trimmed.length <= maxChars ? trimmed : '';
+  }
+
+  const normalized = toJpegDataUrl(trimmed, 2_000_000);
+  if (normalized && normalized.length <= maxChars) {
+    return normalized;
+  }
+
+  const src = normalized || resolveBusinessLogoSrc(trimmed);
+  if (!src || typeof document === 'undefined') {
+    return toJpegDataUrl(trimmed, maxChars);
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = img.naturalWidth || img.width;
+        const srcH = img.naturalHeight || img.height;
+        if (!srcW || !srcH) {
+          resolve(toJpegDataUrl(trimmed, maxChars));
+          return;
+        }
+
+        const dimSteps = Array.from(
+          new Set([maxDim, Math.round(maxDim * 0.78), 180, 140, 108].filter((d) => d >= 64))
+        );
+        const qualitySteps = [0.82, 0.72, 0.6, 0.48, 0.36, 0.26];
+        let smallest = '';
+
+        for (const dim of dimSteps) {
+          const scale = Math.min(1, dim / Math.max(srcW, srcH));
+          const dstW = Math.max(1, Math.round(srcW * scale));
+          const dstH = Math.max(1, Math.round(srcH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = dstW;
+          canvas.height = dstH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) break;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, dstW, dstH);
+          ctx.drawImage(img, 0, 0, dstW, dstH);
+
+          for (const q of qualitySteps) {
+            const candidate = canvas.toDataURL('image/jpeg', q);
+            if (!smallest || candidate.length < smallest.length) {
+              smallest = candidate;
+            }
+            if (candidate.length <= maxChars) {
+              resolve(candidate);
+              return;
+            }
+          }
+        }
+
+        resolve(smallest && smallest.length <= maxChars ? smallest : '');
+      } catch {
+        resolve(toJpegDataUrl(trimmed, maxChars));
+      }
+    };
+    img.onerror = () => {
+      resolve(toJpegDataUrl(trimmed, maxChars));
+    };
+    img.src = src;
+  });
 }
 
 export function decodeGalleryJson(rawJson?: string | null): string[] {

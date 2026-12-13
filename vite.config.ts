@@ -4,9 +4,78 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+import type { Plugin } from 'vite';
+
+function killStaleDevServiceWorker(): Plugin {
+  const selfDestructSw = `
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const cacheKeys = await caches.keys();
+      await Promise.all(cacheKeys.map((k) => caches.delete(k)));
+    } catch {}
+    try {
+      await self.registration.unregister();
+    } catch {}
+    try {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clients) {
+        client.navigate(client.url);
+      }
+    } catch {}
+  })());
+});
+`.trim();
+
+  return {
+    name: 'kill-stale-dev-sw',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const cleanUrl = (req.url || '').split('?')[0];
+        if (cleanUrl === '/dev-sw.js' || cleanUrl === '/sw.js' || cleanUrl.startsWith('/workbox-')) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+          res.end(cleanUrl.startsWith('/workbox-') ? '' : selfDestructSw);
+          return;
+        }
+        next();
+      });
+    },
+    transformIndexHtml(html) {
+      const cleanupScript = `<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then(function(regs) {
+    if (regs && regs.length > 0) {
+      Promise.all(regs.map(function(r) { return r.unregister(); })).then(function() {
+        if ('caches' in window) {
+          caches.keys().then(function(keys) {
+            Promise.all(keys.map(function(k) { return caches.delete(k); })).finally(function() {
+              if (!sessionStorage.getItem('marqei_sw_cleared')) {
+                sessionStorage.setItem('marqei_sw_cleared', '1');
+                window.location.reload();
+              }
+            });
+          });
+        }
+      });
+    }
+  }).catch(function() {});
+}
+</script>`;
+      return html.replace('<head>', `<head>\n    ${cleanupScript}`);
+    }
+  };
+}
+
 export default defineConfig(() => {
   return {
     plugins: [
+      killStaleDevServiceWorker(),
       react(),
       tailwindcss(),
       VitePWA({
