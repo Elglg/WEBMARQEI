@@ -124,7 +124,9 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/assets/aistudio/**'],
+          navigateFallback: null,
           navigateFallbackDenylist: [/^\/booking/, /^\/__/, /^\/api/],
           runtimeCaching: [
             {
