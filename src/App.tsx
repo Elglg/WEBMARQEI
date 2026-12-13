@@ -1640,7 +1640,7 @@ export default function App() {
     }
     const targetUid = currentUid;
     let resolvedAccess = businessAccess;
-    if (!isSubscriptionLoaded || (!resolvedAccess && !subscription)) {
+    if (!isSubscriptionLoaded || !resolvedAccess) {
       const resolved = await MarqeiService.resolveBusinessAccessFromServer(targetUid, isAdmin);
       if (resolved.subscription) {
         setSubscription(resolved.subscription);
@@ -1714,7 +1714,7 @@ export default function App() {
     }
     const targetUid = currentUid;
     let resolvedAccess = businessAccess;
-    if (!isSubscriptionLoaded || (!resolvedAccess && !subscription)) {
+    if (!isSubscriptionLoaded || !resolvedAccess) {
       const resolved = await MarqeiService.resolveBusinessAccessFromServer(targetUid, isAdmin);
       if (resolved.subscription) {
         setSubscription(resolved.subscription);

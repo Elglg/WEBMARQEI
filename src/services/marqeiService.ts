@@ -263,9 +263,16 @@ export class MarqeiService {
         }
       }
 
+      const legacyFormatHint =
+        rawStatus === 'active' && !/^business_/.test(String(rawPlanType || ''))
+          ? ` (planType="${String(rawPlanType)}" exige regras atualizadas ou formato "business_mensal")`
+          : rawStatus === 'trial_business' && rawPlanType !== 'business_trial'
+          ? ` (planType="${String(rawPlanType)}" exige regras atualizadas ou formato "business_trial")`
+          : '';
+
       const targetLabel =
         stage === 'settings' ? `users/${userId}/settings/1` : `public_booking/${cleanSlug}`;
-      return `Permissão negada pelo Firestore ao gravar em ${targetLabel}, mesmo com Plano Business ativo (${String(rawPlanType)} / ${String(rawStatus)}) no UID ${userId}. Verifique se o firestore.rules atualizado foi publicado no Firebase.`;
+      return `Permissão negada pelo Firestore ao gravar em ${targetLabel}, mesmo com Plano Business ativo (${String(rawPlanType)} / ${String(rawStatus)}) no UID ${userId}${legacyFormatHint}. Verifique se o firestore.rules atualizado foi publicado no Firebase.`;
     } catch {
       return friendlyFirestorePublishError({ code: 'permission-denied' });
     }
@@ -1796,6 +1803,22 @@ export class MarqeiService {
             .slice(0, IMAGE_LIMITS.MAX_GALLERY_PHOTOS)
         : [];
 
+      const rawStep = Number(settings.bookingSlotStepMinutes);
+      const safeSlotStep = Number.isFinite(rawStep)
+        ? Math.round(Math.min(120, Math.max(15, rawStep || 30)))
+        : 30;
+      const rawMinAdvance = Number(settings.bookingMinAdvanceHours);
+      const safeMinAdvance =
+        settings.bookingMinAdvanceHours !== undefined &&
+        settings.bookingMinAdvanceHours !== null &&
+        Number.isFinite(rawMinAdvance)
+          ? Math.round(Math.min(168, Math.max(0, rawMinAdvance)))
+          : 2;
+      const rawMaxDays = Number(settings.bookingMaxDaysAhead);
+      const safeMaxDays = Number.isFinite(rawMaxDays)
+        ? Math.round(Math.min(90, Math.max(1, rawMaxDays || 30)))
+        : 30;
+
       const payload: Record<string, any> = {
         slug: cleanSlug,
         ownerUid: userId,
@@ -1806,15 +1829,9 @@ export class MarqeiService {
         startHour,
         endHour,
         dayHours: dayHoursPayload,
-        slotStepMinutes: Math.round(
-          Math.min(120, Math.max(15, Number(settings.bookingSlotStepMinutes) || 30))
-        ),
-        minAdvanceHours: Math.round(
-          Math.min(168, Math.max(0, Number(settings.bookingMinAdvanceHours ?? 2)))
-        ),
-        maxDaysAhead: Math.round(
-          Math.min(90, Math.max(1, Number(settings.bookingMaxDaysAhead) || 30))
-        ),
+        slotStepMinutes: safeSlotStep,
+        minAdvanceHours: safeMinAdvance,
+        maxDaysAhead: safeMaxDays,
         services: servicesPayload,
         busySlots: busySlotsPayload,
         professionals: professionalsPayload,
@@ -1840,17 +1857,51 @@ export class MarqeiService {
         );
       } catch (e) {
         let finalError: unknown = e;
-        if (isPermissionDeniedError(e) && 'dayHours' in payload) {
-          try {
-            const { dayHours: _omitDayHours, ...legacyPayload } = payload;
-            await withTimeout(
-              setDoc(doc(db, 'public_booking', cleanSlug), legacyPayload),
-              15000,
-              'Tempo limite excedido ao publicar o link.'
-            );
-            return;
-          } catch (retryErr) {
-            finalError = retryErr;
+        if (isPermissionDeniedError(e)) {
+          // Fallback 1: regras intermediárias (c1eafa4) sem campo dayHours
+          if ('dayHours' in payload) {
+            try {
+              const { dayHours: _omitDayHours, ...legacyPayload } = payload;
+              await withTimeout(
+                setDoc(doc(db, 'public_booking', cleanSlug), legacyPayload),
+                15000,
+                'Tempo limite excedido ao publicar o link.'
+              );
+              return;
+            } catch (retryErr) {
+              finalError = retryErr;
+            }
+          }
+
+          // Fallback 2: regras iniciais (07ee944/9225c35) apenas com os 15 campos base
+          if (isPermissionDeniedError(finalError)) {
+            try {
+              const coreLegacyPayload: Record<string, any> = {
+                slug: payload.slug,
+                ownerUid: payload.ownerUid,
+                enabled: payload.enabled,
+                businessName: payload.businessName,
+                businessSubtitle: String(payload.businessSubtitle || '').slice(0, 140),
+                workingDays: payload.workingDays,
+                startHour: payload.startHour,
+                endHour: payload.endHour,
+                slotStepMinutes: payload.slotStepMinutes,
+                minAdvanceHours: payload.minAdvanceHours,
+                maxDaysAhead: payload.maxDaysAhead,
+                services: payload.services,
+                busySlots: payload.busySlots,
+                professionals: payload.professionals,
+                updatedAt: serverTimestamp()
+              };
+              await withTimeout(
+                setDoc(doc(db, 'public_booking', cleanSlug), coreLegacyPayload),
+                15000,
+                'Tempo limite excedido ao publicar o link.'
+              );
+              return;
+            } catch (coreRetryErr) {
+              finalError = coreRetryErr;
+            }
           }
         }
         console.warn('Erro ao sincronizar espelho público de agendamento:', finalError);
