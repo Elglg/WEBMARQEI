@@ -1303,14 +1303,17 @@ export default function App() {
   };
 
   // ==================== SETTINGS HANDLERS ====================
-  const showInfoToast = (message: string) => {
+  const showInfoToast = (message: string, durationMs = 4200) => {
     if (infoNoticeTimerRef.current) {
       clearTimeout(infoNoticeTimerRef.current);
+      infoNoticeTimerRef.current = null;
     }
     setInfoNotice(message);
-    infoNoticeTimerRef.current = setTimeout(() => {
-      setInfoNotice('');
-    }, 4200);
+    if (durationMs > 0) {
+      infoNoticeTimerRef.current = setTimeout(() => {
+        setInfoNotice('');
+      }, durationMs);
+    }
   };
 
   const handleUpdateSettings = async (updates: Partial<BusinessSettings>) => {
@@ -1360,7 +1363,8 @@ export default function App() {
       );
       if (syncMode === 'legacy-minimal') {
         showInfoToast(
-          'Salvo no painel! Cores e imagens no link público exigem atualizar o firestore.rules no Firebase.'
+          'Salvo no painel! O servidor do Firebase bloqueou foto e cor no link público porque o firestore.rules atualizado ainda não foi publicado no banco ai-studio-android-painelde-34187ec9-e7b2-4f29-94d8-800cab9266f7.',
+          0
         );
       }
     }
@@ -1741,11 +1745,13 @@ export default function App() {
       showInfoToast('Configurações salvas. Link desativado.');
     } else if (syncMode === 'legacy-minimal') {
       showInfoToast(
-        'Link publicado! Cores, logo e vitrine exigem publicar o firestore.rules atualizado no Firebase.'
+        'Link publicado! Foto, cores e vitrine foram bloqueadas pelo Firebase — publique o firestore.rules atualizado no banco ai-studio-android-painelde-34187ec9-e7b2-4f29-94d8-800cab9266f7.',
+        0
       );
     } else if (syncMode === 'no-day-hours') {
       showInfoToast(
-        'Link publicado! Horários individuais por dia exigem publicar o firestore.rules atualizado no Firebase.'
+        'Link publicado! Horários individuais por dia exigem publicar o firestore.rules atualizado no banco ai-studio-android-painelde-34187ec9-e7b2-4f29-94d8-800cab9266f7.',
+        0
       );
     } else {
       showInfoToast('Link de agendamento ativado e publicado!');
@@ -1794,7 +1800,8 @@ export default function App() {
     setSettings(nextSettings);
     if (syncMode === 'legacy-minimal') {
       showInfoToast(
-        'Novo código publicado! Cores e fotos no link público exigem atualizar o firestore.rules no Firebase.'
+        'Novo código publicado! Foto e cores no link público exigem publicar o firestore.rules no banco ai-studio-android-painelde-34187ec9-e7b2-4f29-94d8-800cab9266f7.',
+        0
       );
     } else {
       showInfoToast('Novo código do link gerado e publicado!');
