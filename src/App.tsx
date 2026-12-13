@@ -1329,6 +1329,41 @@ export default function App() {
       setProfile((prev) => ({ ...prev, displayName: updates.businessName! }));
     }
     await MarqeiService.updateSettings(targetUid, next, businessAccess);
+
+    const touchedVitrine =
+      'businessName' in updates ||
+      'businessSubtitle' in updates ||
+      'businessLogoBase64' in updates ||
+      'coverPhotoBase64' in updates ||
+      'primaryColorHex' in updates ||
+      'secondaryColorHex' in updates ||
+      'backgroundColorHex' in updates ||
+      'businessAddress' in updates ||
+      'businessWhatsapp' in updates ||
+      'businessInstagram' in updates ||
+      'galleryPhotosJson' in updates;
+
+    if (
+      touchedVitrine &&
+      businessAccess &&
+      next.onlineBookingEnabled &&
+      isValidSlug(next.bookingSlug || '')
+    ) {
+      const syncMode = await MarqeiService.syncPublicBookingMirror(
+        targetUid,
+        next,
+        services,
+        appointments,
+        blockedTimes,
+        professionals,
+        onlineBookingRequests
+      );
+      if (syncMode === 'legacy-minimal') {
+        showInfoToast(
+          'Salvo no painel! Cores e imagens no link público exigem atualizar o firestore.rules no Firebase.'
+        );
+      }
+    }
   };
 
   // ==================== ONBOARDING, CHECKLIST & TOUR HANDLERS ====================
@@ -1675,8 +1710,9 @@ export default function App() {
     };
 
     await MarqeiService.updateSettings(targetUid, nextSettings, true);
+    let syncMode: 'full' | 'no-day-hours' | 'legacy-minimal' | 'skipped' = 'full';
     if (oldSlug && oldSlug !== config.slug) {
-      await MarqeiService.rotatePublicBookingSlug(
+      syncMode = await MarqeiService.rotatePublicBookingSlug(
         targetUid,
         oldSlug,
         nextSettings,
@@ -1688,7 +1724,7 @@ export default function App() {
         { throwOnError: true }
       );
     } else {
-      await MarqeiService.syncPublicBookingMirror(
+      syncMode = await MarqeiService.syncPublicBookingMirror(
         targetUid,
         nextSettings,
         services,
@@ -1701,11 +1737,19 @@ export default function App() {
     }
 
     setSettings(nextSettings);
-    showInfoToast(
-      config.enabled
-        ? 'Link de agendamento ativado e publicado!'
-        : 'Configurações salvas. Link desativado.'
-    );
+    if (!config.enabled) {
+      showInfoToast('Configurações salvas. Link desativado.');
+    } else if (syncMode === 'legacy-minimal') {
+      showInfoToast(
+        'Link publicado! Cores, logo e vitrine exigem publicar o firestore.rules atualizado no Firebase.'
+      );
+    } else if (syncMode === 'no-day-hours') {
+      showInfoToast(
+        'Link publicado! Horários individuais por dia exigem publicar o firestore.rules atualizado no Firebase.'
+      );
+    } else {
+      showInfoToast('Link de agendamento ativado e publicado!');
+    }
   };
 
   const handleRotateBookingSlug = async (newSlug: string) => {
@@ -1736,7 +1780,7 @@ export default function App() {
       updatedAt: Date.now()
     };
     await MarqeiService.updateSettings(targetUid, nextSettings, true);
-    await MarqeiService.rotatePublicBookingSlug(
+    const syncMode = await MarqeiService.rotatePublicBookingSlug(
       targetUid,
       oldSlug,
       nextSettings,
@@ -1748,7 +1792,13 @@ export default function App() {
       { throwOnError: true }
     );
     setSettings(nextSettings);
-    showInfoToast('Novo código do link gerado e publicado!');
+    if (syncMode === 'legacy-minimal') {
+      showInfoToast(
+        'Novo código publicado! Cores e fotos no link público exigem atualizar o firestore.rules no Firebase.'
+      );
+    } else {
+      showInfoToast('Novo código do link gerado e publicado!');
+    }
   };
 
   const handleApproveBookingRequest = async (

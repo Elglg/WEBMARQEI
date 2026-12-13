@@ -171,10 +171,12 @@ function normalizeDateIso(rawDate: any, fallbackTimestamp?: number): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
-export class MarqeiService {
-  private static mirrorSyncChains = new Map<string, Promise<void>>();
+export type PublicMirrorSyncResult = 'full' | 'no-day-hours' | 'legacy-minimal' | 'skipped';
 
-  private static enqueueMirrorSync(lockKey: string, task: () => Promise<void>): Promise<void> {
+export class MarqeiService {
+  private static mirrorSyncChains = new Map<string, Promise<unknown>>();
+
+  private static enqueueMirrorSync<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
     const prev = this.mirrorSyncChains.get(lockKey) ?? Promise.resolve();
     const next = prev.catch(() => {}).then(task);
     const cleanup = next.then(
@@ -1702,14 +1704,14 @@ export class MarqeiService {
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
     options?: { throwOnError?: boolean }
-  ): Promise<void> {
-    if (!userId || userId === KAROL_PROTECTED_UID) return;
+  ): Promise<PublicMirrorSyncResult> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
     if (!isValidSlug(cleanSlug)) {
       if (options?.throwOnError) {
         throw new Error('Endereço do link inválido.');
       }
-      return;
+      return 'skipped';
     }
 
     const { db, isConfigured } = this.getDb();
@@ -1717,10 +1719,10 @@ export class MarqeiService {
       if (options?.throwOnError) {
         throw new Error('Conexão com o servidor indisponível.');
       }
-      return;
+      return 'skipped';
     }
 
-    return this.enqueueMirrorSync(userId, async () => {
+    return this.enqueueMirrorSync<PublicMirrorSyncResult>(userId, async () => {
       const enabled = Boolean(settings.onlineBookingEnabled);
       const servicesPayload = enabled
         ? services
@@ -1855,6 +1857,7 @@ export class MarqeiService {
           15000,
           'Tempo limite excedido ao publicar o link.'
         );
+        return 'full';
       } catch (e) {
         let finalError: unknown = e;
         if (isPermissionDeniedError(e)) {
@@ -1867,9 +1870,30 @@ export class MarqeiService {
                 15000,
                 'Tempo limite excedido ao publicar o link.'
               );
-              return;
+              return 'no-day-hours';
             } catch (retryErr) {
               finalError = retryErr;
+            }
+          }
+
+          // Fallback 1b: Vitrine compacta (cores + contatos + logo reduzida, sem capa/galeria)
+          if (isPermissionDeniedError(finalError)) {
+            try {
+              const { dayHours: _omitDayHours2, ...legacyBase } = payload;
+              const compactVitrinePayload: Record<string, any> = {
+                ...legacyBase,
+                logoDataUrl: enabled ? toJpegDataUrl(settings.businessLogoBase64, 95_000) : '',
+                coverPhotoDataUrl: '',
+                galleryPhotos: []
+              };
+              await withTimeout(
+                setDoc(doc(db, 'public_booking', cleanSlug), compactVitrinePayload),
+                15000,
+                'Tempo limite excedido ao publicar o link.'
+              );
+              return 'no-day-hours';
+            } catch (compactErr) {
+              finalError = compactErr;
             }
           }
 
@@ -1898,7 +1922,7 @@ export class MarqeiService {
                 15000,
                 'Tempo limite excedido ao publicar o link.'
               );
-              return;
+              return 'legacy-minimal';
             } catch (coreRetryErr) {
               finalError = coreRetryErr;
             }
@@ -1916,6 +1940,7 @@ export class MarqeiService {
           }
           throw new Error(friendlyFirestorePublishError(finalError));
         }
+        return 'skipped';
       }
     });
   }
@@ -1930,9 +1955,9 @@ export class MarqeiService {
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
     options?: { throwOnError?: boolean }
-  ): Promise<void> {
-    if (!userId || userId === KAROL_PROTECTED_UID) return;
-    await this.syncPublicBookingMirror(
+  ): Promise<PublicMirrorSyncResult> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
+    const syncMode = await this.syncPublicBookingMirror(
       userId,
       newSettings,
       services,
@@ -1960,6 +1985,7 @@ export class MarqeiService {
         });
       }
     }
+    return syncMode;
   }
 
   public static subscribeToPublicBookingBySlug(
