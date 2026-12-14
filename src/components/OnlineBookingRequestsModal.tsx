@@ -31,6 +31,7 @@ interface OnlineBookingRequestsModalProps {
   requests: OnlineBookingRequest[];
   businessName: string;
   onlineBookingEnabled: boolean;
+  autoConfirmOnlineBooking?: boolean;
   appointments: Appointment[];
   blockedTimes: BlockedTime[];
   clients: Client[];
@@ -45,6 +46,7 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
   requests,
   businessName,
   onlineBookingEnabled,
+  autoConfirmOnlineBooking = false,
   appointments,
   blockedTimes,
   clients,
@@ -111,7 +113,11 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
                   onlineBookingEnabled ? 'text-[#0F7838]' : 'text-[#4A4A56]'
                 }`}
               >
-                {onlineBookingEnabled ? 'Link público ativo' : 'Link público desativado'}
+                {onlineBookingEnabled
+                  ? autoConfirmOnlineBooking
+                    ? 'Link ativo · Confirmação automática na agenda'
+                    : 'Link público ativo'
+                  : 'Link público desativado'}
               </p>
             </div>
           </div>
@@ -222,7 +228,9 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
               </p>
               <p className="text-xs text-[#4A4A56]">
                 {selectedTab === 'pending'
-                  ? 'Quando uma cliente pedir horário pelo seu link, ele aparecerá aqui para você aprovar ou recusar.'
+                  ? autoConfirmOnlineBooking
+                    ? 'A confirmação automática está ativa — novos agendamentos entram direto na agenda. Apenas exceções ou solicitações antigas ficam pendentes aqui.'
+                    : 'Quando uma cliente pedir horário pelo seu link, ele aparecerá aqui para você aprovar ou recusar.'
                   : 'As solicitações aprovadas ou recusadas ficam registradas aqui.'}
               </p>
             </div>
@@ -231,6 +239,9 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
               {visibleList.map((req) => {
                 const isPending = req.status === 'pendente';
                 const isApproved = req.status === 'aprovado';
+                const isAutoConfirmed =
+                  isApproved &&
+                  (req.autoConfirmed === true || Boolean(req.appointmentId?.startsWith('auto_')));
                 const conflictMsg = isPending
                   ? checkAppointmentConflict(
                       req.date,
@@ -264,17 +275,24 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
                           <span>{req.clientPhone}</span>
                         </p>
                       </div>
-                      <span
-                        className={`text-[11px] font-bold uppercase shrink-0 ${
-                          isApproved
-                            ? 'text-[#0F7838]'
-                            : !isPending
-                            ? 'text-[#C62828]'
-                            : 'text-[#D95500]'
-                        }`}
-                      >
-                        {isApproved ? 'Aprovado' : !isPending ? 'Recusado' : 'Pendente'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isAutoConfirmed && (
+                          <span className="px-2 py-0.5 rounded-md bg-[#E5F7EC] border border-[#0F7838]/25 text-[#0F7838] text-[10px] font-bold uppercase tracking-wide">
+                            Confirmado auto
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-bold uppercase ${
+                            isApproved
+                              ? 'text-[#0F7838]'
+                              : !isPending
+                              ? 'text-[#C62828]'
+                              : 'text-[#D95500]'
+                          }`}
+                        >
+                          {isApproved ? 'Aprovado' : !isPending ? 'Recusado' : 'Pendente'}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="p-3 rounded-xl bg-[#F6F6F8] space-y-1 text-xs">

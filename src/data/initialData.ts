@@ -40,6 +40,7 @@ export const INITIAL_SETTINGS: BusinessSettings = {
   galleryPhotosJson: '',
   updatedAt: 0,
   onlineBookingEnabled: false,
+  autoConfirmOnlineBooking: false,
   bookingSlug: '',
   bookingWorkingDays: '1,2,3,4,5,6',
   bookingStartHour: '08:00',

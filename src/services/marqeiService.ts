@@ -324,8 +324,8 @@ export class MarqeiService {
           const list: Appointment[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const createdAt = Number(raw.createdAt) || Date.now();
-            const updatedAt = Number(raw.updatedAt) || createdAt;
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+            const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
             const servicesJson = extractServicesJsonFromDoc(raw);
             const appt: Appointment = {
               id: docSnap.id,
@@ -344,7 +344,7 @@ export class MarqeiService {
               paymentStatus: (raw.paymentStatus as Appointment['paymentStatus']) || 'pendente',
               notes: String(raw.notes || ''),
               transId: raw.transId ? String(raw.transId) : '',
-              paidAt: Number(raw.paidAt || 0) || 0,
+              paidAt: parseFirestoreMillis(raw.paidAt),
               paymentMethod: raw.paymentMethod || undefined,
               recurringFrom: raw.recurringFrom ? String(raw.recurringFrom) : '',
               ownerUid: String(raw.ownerUid || userId),
@@ -515,7 +515,8 @@ export class MarqeiService {
           const list: Client[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const createdAt = Number(raw.createdAt) || Date.now();
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+            const archivedAtMs = parseFirestoreMillis(raw.archivedAt);
             list.push({
               id: docSnap.id,
               name: String(raw.name || ''),
@@ -526,10 +527,10 @@ export class MarqeiService {
               customLastVisit: raw.customLastVisit ? String(raw.customLastVisit) : undefined,
               birthday: raw.birthday ? String(raw.birthday) : undefined,
               archived: Boolean(raw.archived),
-              archivedAt: raw.archivedAt ?? null,
+              archivedAt: archivedAtMs > 0 ? archivedAtMs : null,
               ownerUid: String(raw.ownerUid || userId),
               createdAt,
-              updatedAt: Number(raw.updatedAt) || createdAt
+              updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt
             });
           });
           list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
@@ -692,7 +693,7 @@ export class MarqeiService {
               category: String(raw.category || ''),
               photoBase64: String(raw.photoBase64 || ''),
               ownerUid: String(raw.ownerUid || userId),
-              updatedAt: Number(raw.updatedAt || 0)
+              updatedAt: parseFirestoreMillis(raw.updatedAt)
             });
           });
           list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
@@ -793,7 +794,7 @@ export class MarqeiService {
           const list: Transaction[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const createdAt = Number(raw.createdAt) || Date.now();
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
             const isoDate = normalizeDateIso(raw.date, createdAt);
             const desc = String(raw.desc || raw.title || (raw.type === 'saida' ? 'Saída' : 'Entrada'));
             const snapshotName = String(raw.clientNameSnapshot || raw.clientName || '');
@@ -970,7 +971,7 @@ export class MarqeiService {
           const list: BlockedTime[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const createdAt = Number(raw.createdAt) || Date.now();
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
             list.push({
               id: docSnap.id,
               date: String(raw.date || ''),
@@ -978,7 +979,7 @@ export class MarqeiService {
               endTime: String(raw.endTime || raw.end || '13:00'),
               reason: String(raw.reason || 'Horário bloqueado'),
               createdAt,
-              updatedAt: Number(raw.updatedAt) || createdAt,
+              updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt,
               ownerUid: String(raw.ownerUid || userId)
             });
           });
@@ -1085,8 +1086,9 @@ export class MarqeiService {
         businessInstagram: String(raw.businessInstagram || ''),
         galleryPhotosJson: String(raw.galleryPhotosJson || ''),
         ownerUid: String(raw.ownerUid || userId),
-        updatedAt: Number(raw.updatedAt || 0),
+        updatedAt: parseFirestoreMillis(raw.updatedAt),
         onlineBookingEnabled: Boolean(raw.onlineBookingEnabled),
+        autoConfirmOnlineBooking: Boolean(raw.autoConfirmOnlineBooking),
         bookingSlug: String(raw.bookingSlug || ''),
         bookingWorkingDays: String(raw.bookingWorkingDays || '1,2,3,4,5,6'),
         bookingStartHour: String(raw.bookingStartHour || '08:00'),
@@ -1173,6 +1175,7 @@ export class MarqeiService {
       bookingDayHoursJson: encodeDayHoursJson(parseDayHoursJson(settings.bookingDayHoursJson)),
       onlineBookingEnabled:
         hasBusinessAccess === false ? false : Boolean(settings.onlineBookingEnabled),
+      autoConfirmOnlineBooking: Boolean(settings.autoConfirmOnlineBooking),
       id: 1,
       ownerUid: userId,
       updatedAt: Date.now()
@@ -1216,7 +1219,7 @@ export class MarqeiService {
           const list: Professional[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const createdAt = Number(raw.createdAt) || Date.now();
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
             list.push({
               id: docSnap.id,
               name: String(raw.name || ''),
@@ -1229,7 +1232,7 @@ export class MarqeiService {
               availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
               photoBase64: String(raw.photoBase64 || ''),
               createdAt,
-              updatedAt: Number(raw.updatedAt) || createdAt,
+              updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt,
               ownerUid: String(raw.ownerUid || userId)
             });
           });
@@ -1573,8 +1576,8 @@ export class MarqeiService {
         const list: Appointment[] = [];
         snapshot.forEach((docSnap) => {
           const raw = docSnap.data() as Record<string, any>;
-          const createdAt = Number(raw.createdAt) || 0;
-          const updatedAt = Number(raw.updatedAt) || createdAt;
+          const createdAt = parseFirestoreMillis(raw.createdAt);
+          const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
           list.push({
             id: docSnap.id,
             clientId: String(raw.clientId || ''),
@@ -1592,7 +1595,7 @@ export class MarqeiService {
             paymentStatus: (raw.paymentStatus as Appointment['paymentStatus']) || 'pendente',
             notes: String(raw.notes || ''),
             transId: '',
-            paidAt: Number(raw.paidAt || 0) || 0,
+            paidAt: parseFirestoreMillis(raw.paidAt),
             paymentMethod: raw.paymentMethod || undefined,
             recurringFrom: raw.recurringFrom ? String(raw.recurringFrom) : '',
             ownerUid: link.ownerUid,
@@ -1838,6 +1841,7 @@ export class MarqeiService {
         slug: cleanSlug,
         ownerUid: userId,
         enabled,
+        autoConfirmOnlineBooking: Boolean(enabled && settings.autoConfirmOnlineBooking),
         businessName: (settings.businessName || 'Meu Negócio').trim().slice(0, 80) || 'Meu Negócio',
         businessSubtitle: (settings.businessSubtitle || '').trim().slice(0, 500),
         workingDays,
@@ -2062,6 +2066,7 @@ export class MarqeiService {
         slug: String(raw.slug || cleanSlug),
         ownerUid: String(raw.ownerUid || ''),
         enabled: Boolean(raw.enabled),
+        autoConfirmOnlineBooking: Boolean(raw.autoConfirmOnlineBooking),
         businessName: String(raw.businessName || 'Estabelecimento'),
         businessSubtitle: String(raw.businessSubtitle || ''),
         workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
@@ -2083,10 +2088,7 @@ export class MarqeiService {
         whatsapp: String(raw.whatsapp || ''),
         instagram: String(raw.instagram || ''),
         galleryPhotos: Array.isArray(raw.galleryPhotos) ? raw.galleryPhotos : [],
-        updatedAt:
-          raw.updatedAt instanceof Timestamp
-            ? raw.updatedAt.toMillis()
-            : Number(raw.updatedAt) || Date.now()
+        updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
       };
     };
 
@@ -2153,6 +2155,7 @@ export class MarqeiService {
       slug: String(raw.slug || cleanSlug),
       ownerUid: String(raw.ownerUid || ''),
       enabled: Boolean(raw.enabled),
+      autoConfirmOnlineBooking: Boolean(raw.autoConfirmOnlineBooking),
       businessName: String(raw.businessName || 'Estabelecimento'),
       businessSubtitle: String(raw.businessSubtitle || ''),
       workingDays: Array.isArray(raw.workingDays) ? raw.workingDays.map(Number) : [1, 2, 3, 4, 5, 6],
@@ -2174,10 +2177,7 @@ export class MarqeiService {
       whatsapp: String(raw.whatsapp || ''),
       instagram: String(raw.instagram || ''),
       galleryPhotos: Array.isArray(raw.galleryPhotos) ? raw.galleryPhotos : [],
-      updatedAt:
-        raw.updatedAt instanceof Timestamp
-          ? raw.updatedAt.toMillis()
-          : Number(raw.updatedAt) || Date.now()
+      updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
     };
   }
 
@@ -2260,14 +2260,8 @@ export class MarqeiService {
           const list: OnlineBookingRequest[] = [];
           snapshot.forEach((docSnap) => {
             const raw = docSnap.data() as Record<string, any>;
-            const toMs = (val: any, fallback: number): number => {
-              if (val instanceof Timestamp) return val.toMillis();
-              if (val && typeof val.toMillis === 'function') return val.toMillis();
-              const num = Number(val);
-              return Number.isFinite(num) && num > 0 ? num : fallback;
-            };
-            const createdAt = toMs(raw.createdAt, Date.now());
-            const updatedAt = toMs(raw.updatedAt, createdAt);
+            const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+            const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
             list.push({
               id: docSnap.id,
               slug: String(raw.slug || cleanSlug),
@@ -2282,6 +2276,7 @@ export class MarqeiService {
               time: String(raw.time || ''),
               notes: String(raw.notes || ''),
               status: (raw.status as OnlineBookingRequest['status']) || 'pendente',
+              autoConfirmed: Boolean(raw.autoConfirmed),
               appointmentId: raw.appointmentId ? String(raw.appointmentId) : null,
               clientId: raw.clientId ? String(raw.clientId) : null,
               rejectionReason: raw.rejectionReason ? String(raw.rejectionReason) : null,

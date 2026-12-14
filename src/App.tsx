@@ -51,6 +51,7 @@ import {
   Client,
   ClientType,
   OnlineBookingRequest,
+  OnlineBookingStatus,
   PaymentMethod,
   Product,
   Professional,
@@ -71,6 +72,7 @@ import {
   buildBookingUrl,
   checkAppointmentConflict,
   encodeAppointmentServices,
+  formatIsoDateShort,
   formatWorkingDays,
   getRemainingTrialDays,
   getTodayIsoDate,
@@ -192,6 +194,14 @@ export default function App() {
   const [tourStepIndex, setTourStepIndex] = useState(0);
   const [infoNotice, setInfoNotice] = useState('');
   const infoNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSettingsRef = useRef<BusinessSettings>(INITIAL_SETTINGS);
+  latestSettingsRef.current = settings;
+  const latestOnlineBookingRequestsRef = useRef<OnlineBookingRequest[]>([]);
+  latestOnlineBookingRequestsRef.current = onlineBookingRequests;
+  const seenBookingReqStatusRef = useRef<Map<string, OnlineBookingStatus>>(new Map());
+  const notifiedBookingKeysRef = useRef<Set<string>>(new Set());
+  const requestsListenerHydratedRef = useRef<boolean>(false);
+  const pendingConfirmTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const pendingMirrorSyncRef = useRef<boolean>(false);
   const decidedRequestsRef = useRef<
@@ -412,10 +422,35 @@ export default function App() {
 
   // Listener de Solicitações Online (Plano Business + Slug válido)
   useEffect(() => {
+    const clearRequestNotificationState = () => {
+      pendingConfirmTimersRef.current.forEach((timer) => clearTimeout(timer));
+      pendingConfirmTimersRef.current.clear();
+      seenBookingReqStatusRef.current.clear();
+      notifiedBookingKeysRef.current.clear();
+      requestsListenerHydratedRef.current = false;
+    };
+
     if (!isFirebaseLive || !currentUid || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
+      clearRequestNotificationState();
       setOnlineBookingRequests([]);
       return;
     }
+
+    const notifyBookingEvent = (title: string, body: string) => {
+      showInfoToast(`${title}: ${body}`, 6500);
+      if (
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification(title, { body });
+        } catch {
+          // ignore notification API errors in restricted contexts
+        }
+      }
+    };
+
     const activeSlug = settings.bookingSlug;
     const unsubReq = MarqeiService.subscribeToOnlineBookingRequests(
       currentUid,
@@ -460,10 +495,97 @@ export default function App() {
           }
           return req;
         });
+
+        latestOnlineBookingRequestsRef.current = merged;
         setOnlineBookingRequests(merged);
+
+        if (!requestsListenerHydratedRef.current) {
+          merged.forEach((req) => {
+            seenBookingReqStatusRef.current.set(req.id, req.status);
+          });
+          requestsListenerHydratedRef.current = true;
+          return;
+        }
+
+        const liveSettings = latestSettingsRef.current;
+        const notifyAllowed =
+          Boolean(liveSettings.notificationsEnabled) &&
+          Boolean(liveSettings.notifyOnlineBookingRequest);
+
+        for (const req of merged) {
+          const prevStatus = seenBookingReqStatusRef.current.get(req.id);
+          const isNew = prevStatus === undefined;
+          const isAutoConfirmedReq =
+            req.status === 'aprovado' &&
+            (req.autoConfirmed === true || Boolean(req.appointmentId?.startsWith('auto_')));
+          const becameAutoApproved = prevStatus === 'pendente' && isAutoConfirmedReq;
+
+          seenBookingReqStatusRef.current.set(req.id, req.status);
+
+          if (req.status !== 'pendente') {
+            const pendingTimer = pendingConfirmTimersRef.current.get(req.id);
+            if (pendingTimer) {
+              clearTimeout(pendingTimer);
+              pendingConfirmTimersRef.current.delete(req.id);
+            }
+          }
+
+          if ((isNew || becameAutoApproved) && isAutoConfirmedReq) {
+            const notifyKey = `${req.id}:auto_aprovado`;
+            if (notifyAllowed && !notifiedBookingKeysRef.current.has(notifyKey)) {
+              notifiedBookingKeysRef.current.add(notifyKey);
+              notifyBookingEvent(
+                'Novo agendamento confirmado na agenda',
+                `${req.clientName} • ${formatIsoDateShort(req.date)} às ${req.time}`
+              );
+            }
+          } else if (isNew && req.status === 'pendente') {
+            if (liveSettings.autoConfirmOnlineBooking) {
+              if (!pendingConfirmTimersRef.current.has(req.id)) {
+                const reqId = req.id;
+                const timer = setTimeout(() => {
+                  pendingConfirmTimersRef.current.delete(reqId);
+                  const currentReq = latestOnlineBookingRequestsRef.current.find(
+                    (item) => item.id === reqId
+                  );
+                  const curSettings = latestSettingsRef.current;
+                  const canNotifyNow =
+                    Boolean(curSettings.notificationsEnabled) &&
+                    Boolean(curSettings.notifyOnlineBookingRequest);
+                  const notifyKey = `${reqId}:pendente`;
+                  if (
+                    currentReq &&
+                    currentReq.status === 'pendente' &&
+                    canNotifyNow &&
+                    !notifiedBookingKeysRef.current.has(notifyKey)
+                  ) {
+                    notifiedBookingKeysRef.current.add(notifyKey);
+                    notifyBookingEvent(
+                      'Solicitação online pendente',
+                      `${currentReq.clientName} • ${formatIsoDateShort(currentReq.date)} às ${currentReq.time}`
+                    );
+                  }
+                }, 4500);
+                pendingConfirmTimersRef.current.set(req.id, timer);
+              }
+            } else if (notifyAllowed) {
+              const notifyKey = `${req.id}:pendente`;
+              if (!notifiedBookingKeysRef.current.has(notifyKey)) {
+                notifiedBookingKeysRef.current.add(notifyKey);
+                notifyBookingEvent(
+                  'Nova solicitação online',
+                  `${req.clientName} • ${formatIsoDateShort(req.date)} às ${req.time}`
+                );
+              }
+            }
+          }
+        }
       }
     );
-    return () => unsubReq();
+    return () => {
+      unsubReq();
+      clearRequestNotificationState();
+    };
   }, [isFirebaseLive, currentUid, businessAccess, isSubscriptionLoaded, settings.bookingSlug]);
 
   // Listener Admin de todas as assinaturas (exclusivo da conta Admin)
@@ -1671,6 +1793,7 @@ export default function App() {
 
   const handleSaveOnlineBookingConfig = async (config: {
     enabled: boolean;
+    autoConfirmOnlineBooking: boolean;
     slug: string;
     workingDays: number[];
     startHour: string;
@@ -1705,6 +1828,7 @@ export default function App() {
     const nextSettings: BusinessSettings = {
       ...settings,
       onlineBookingEnabled: config.enabled,
+      autoConfirmOnlineBooking: config.autoConfirmOnlineBooking,
       bookingSlug: config.slug,
       bookingWorkingDays: formatWorkingDays(config.workingDays),
       bookingStartHour: config.startHour,
@@ -2582,6 +2706,7 @@ export default function App() {
         requests={onlineBookingRequests}
         businessName={settings.businessName || profile.displayName}
         onlineBookingEnabled={settings.onlineBookingEnabled}
+        autoConfirmOnlineBooking={Boolean(settings.autoConfirmOnlineBooking)}
         appointments={appointments}
         blockedTimes={blockedTimes}
         clients={clients}

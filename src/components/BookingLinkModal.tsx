@@ -40,6 +40,7 @@ interface BookingLinkModalProps {
   onOpenRequests: () => void;
   onSaveConfig: (config: {
     enabled: boolean;
+    autoConfirmOnlineBooking: boolean;
     slug: string;
     workingDays: number[];
     startHour: string;
@@ -78,6 +79,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
   onOpenEditBusiness
 }) => {
   const [enabled, setEnabled] = useState(false);
+  const [autoConfirmOnlineBooking, setAutoConfirmOnlineBooking] = useState(false);
   const [slugText, setSlugText] = useState('');
   const [workingDays, setWorkingDays] = useState<number[]>([1, 2, 3, 4, 5, 6]);
   const [startHour, setStartHour] = useState('08:00');
@@ -109,6 +111,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
       ? settings.bookingSlug
       : generateDefaultSlug(settings.businessName, userUid);
     setEnabled(Boolean(settings.onlineBookingEnabled));
+    setAutoConfirmOnlineBooking(Boolean(settings.autoConfirmOnlineBooking));
     setSlugText(initialSlug);
     setWorkingDays(parseWorkingDays(settings.bookingWorkingDays || '1,2,3,4,5,6'));
     setStartHour(settings.bookingStartHour || '08:00');
@@ -290,6 +293,7 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
     try {
       await onSaveConfig({
         enabled,
+        autoConfirmOnlineBooking,
         slug: cleanSlug,
         workingDays,
         startHour: startHour.trim(),
@@ -377,6 +381,34 @@ export const BookingLinkModal: React.FC<BookingLinkModalProps> = ({
               <span
                 className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
                   enabled ? 'left-6.5' : 'left-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Confirmação automática na agenda */}
+          <div className="p-4 rounded-2xl border border-[#D6D6DC] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#0F0F12]">Confirmação automática na agenda</p>
+              <p className="text-xs text-[#4A4A56] mt-0.5 leading-snug">
+                {autoConfirmOnlineBooking
+                  ? 'Quando ativado, novos agendamentos caem direto na agenda sem precisar de aprovação manual.'
+                  : 'Quando desativado, novos agendamentos ficam pendentes para aprovação.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoConfirmOnlineBooking}
+              aria-label="Confirmação automática na agenda"
+              onClick={() => setAutoConfirmOnlineBooking((v) => !v)}
+              className={`w-12 h-6 rounded-full transition relative cursor-pointer shrink-0 ${
+                autoConfirmOnlineBooking ? 'bg-[#FF7A1A]' : 'bg-gray-300'
+              }`}
+            >
+              <span
+                className={`w-5 h-5 bg-white rounded-full absolute top-0.5 transition-transform ${
+                  autoConfirmOnlineBooking ? 'left-6.5' : 'left-0.5'
                 }`}
               />
             </button>

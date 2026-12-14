@@ -171,6 +171,7 @@ export interface OnlineBookingRequest {
   time: string; // "HH:mm"
   notes: string;
   status: OnlineBookingStatus;
+  autoConfirmed?: boolean;
   appointmentId?: string | null;
   clientId?: string | null;
   rejectionReason?: string | null;
@@ -216,6 +217,7 @@ export interface PublicBookingProfile {
   slug: string;
   ownerUid: string;
   enabled: boolean;
+  autoConfirmOnlineBooking?: boolean;
   businessName: string;
   businessSubtitle: string;
   workingDays: number[];
@@ -280,6 +282,7 @@ export interface BusinessSettings {
   updatedAt: number;
   // Agendamento por link (Plano Business)
   onlineBookingEnabled: boolean;
+  autoConfirmOnlineBooking: boolean;
   bookingSlug: string;
   bookingWorkingDays: string;
   bookingStartHour: string;
