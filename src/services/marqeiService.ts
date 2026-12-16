@@ -16,6 +16,7 @@ import {
 import { initializeMarqeiFirebase } from '../firebase/config';
 import {
   Appointment,
+  AppointmentProductEntry,
   BlockedTime,
   BusinessSettings,
   Client,
@@ -35,7 +36,9 @@ import {
   buildPublicDayHoursPayload,
   compressDataUrlToMaxChars,
   computeFutureBusySlots,
+  decodeAppointmentProducts,
   decodeGalleryJson,
+  encodeAppointmentProducts,
   encodeAppointmentServices,
   encodeDayHoursJson,
   fitPublicBookingPayloadToBudget,
@@ -48,6 +51,7 @@ import {
   parseDayHoursJson,
   parseTimeMinutes,
   parseWorkingDays,
+  resolveAppointmentProductsTotal,
   resolveAppointmentServices,
   sanitizeSlug,
   toJpegDataUrl
@@ -158,6 +162,32 @@ function extractServicesJsonFromDoc(raw: Record<string, any>): string {
     return encodeAppointmentServices(mapped);
   }
   return '';
+}
+
+function extractProductsArrayFromDoc(raw: Record<string, any>): AppointmentProductEntry[] {
+  if (Array.isArray(raw.products)) {
+    const mapped = raw.products
+      .filter((item: any) => item && typeof item.name === 'string' && item.name.trim())
+      .map((item: any) => ({
+        productId: String(item.productId || item.id || ''),
+        name: String(item.name).trim(),
+        unitPrice: Math.max(0, Number(item.unitPrice ?? item.price ?? 0) || 0),
+        qty: Math.max(1, Math.round(Number(item.qty ?? 1) || 1))
+      }));
+    if (mapped.length > 0) return mapped;
+  }
+  if (typeof raw.productsJson === 'string' && raw.productsJson.trim().length > 0) {
+    return decodeAppointmentProducts(raw.productsJson);
+  }
+  return [];
+}
+
+function extractProductsJsonFromDoc(raw: Record<string, any>): string {
+  if (typeof raw.productsJson === 'string' && raw.productsJson.trim().length > 0) {
+    return raw.productsJson;
+  }
+  const arr = extractProductsArrayFromDoc(raw);
+  return encodeAppointmentProducts(arr);
 }
 
 function normalizeDateIso(rawDate: any, fallbackTimestamp?: number): string {
@@ -327,6 +357,11 @@ export class MarqeiService {
             const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
             const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
             const servicesJson = extractServicesJsonFromDoc(raw);
+            const productsJson = extractProductsJsonFromDoc(raw);
+            const productsTotal =
+              raw.productsTotal !== undefined && raw.productsTotal !== null
+                ? Math.max(0, Number(raw.productsTotal) || 0)
+                : resolveAppointmentProductsTotal({ productsJson });
             const appt: Appointment = {
               id: docSnap.id,
               clientId: String(raw.clientId || ''),
@@ -335,6 +370,9 @@ export class MarqeiService {
               clientPhone: String(raw.clientPhone || ''),
               service: String(raw.service || raw.serviceName || ''),
               servicesJson,
+              productsJson,
+              productsTotal,
+              stockDeducted: Boolean(raw.stockDeducted),
               date: String(raw.date || ''),
               time: String(raw.time || '09:00'),
               duration: Number(raw.duration ?? raw.durationMinutes ?? 30) || 30,
@@ -386,6 +424,12 @@ export class MarqeiService {
       updatedAt: now
     });
     const servicesJson = appointmentData.servicesJson || encodeAppointmentServices(services);
+    const productsJson = appointmentData.productsJson || '';
+    const productsTotal = resolveAppointmentProductsTotal({
+      productsJson,
+      productsTotal: appointmentData.productsTotal
+    });
+    const stockDeducted = Boolean(appointmentData.stockDeducted);
     const snapshotName = (appointmentData.clientNameSnapshot || appointmentData.clientName || '').trim();
 
     const record: Appointment = {
@@ -396,6 +440,9 @@ export class MarqeiService {
       clientPhone: appointmentData.clientPhone || '',
       service: appointmentData.service,
       servicesJson,
+      productsJson,
+      productsTotal,
+      stockDeducted,
       date: appointmentData.date,
       time: appointmentData.time,
       duration: Math.max(5, Number(appointmentData.duration) || 30),
@@ -445,6 +492,9 @@ export class MarqeiService {
         updatedAt: record.updatedAt,
         ownerUid: userId,
         servicesJson: record.servicesJson || '',
+        productsJson: record.productsJson || '',
+        productsTotal: record.productsTotal || 0,
+        stockDeducted: Boolean(record.stockDeducted),
         clientNameSnapshot: snapshotName,
         professionalId: record.professionalId || null,
         professionalNameSnapshot: record.professionalNameSnapshot || '',
@@ -894,7 +944,7 @@ export class MarqeiService {
     return this.deleteEntity(userId, txId, 'transaction', 'transactions');
   }
 
-  // ==================== PRODUCTS (ESTOQUE) ====================
+  // ==================== PRODUCTS (ESTOQUE & VITRINE) ====================
   public static subscribeToProducts(userId: string, onData: (products: Product[]) => void) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
@@ -912,6 +962,12 @@ export class MarqeiService {
             minQty: Number(raw.minQty ?? 1) || 0,
             cost: Number(raw.cost) || 0,
             price: Number(raw.price) || 0,
+            forSale: Boolean(raw.forSale),
+            category: String(raw.category || ''),
+            description: String(raw.description || ''),
+            showInBooking: raw.showInBooking !== undefined ? Boolean(raw.showInBooking) : true,
+            photoBase64: String(raw.photoBase64 || ''),
+            updatedAt: parseFirestoreMillis(raw.updatedAt),
             ownerUid: String(raw.ownerUid || userId)
           });
         });
@@ -929,13 +985,20 @@ export class MarqeiService {
     productData: Omit<Product, 'id'> & { id?: string }
   ): Promise<Product> {
     const id = productData.id || this.generateUUID();
+    const now = Date.now();
     const record: Product = {
       id,
       name: productData.name.trim(),
-      qty: Math.max(0, Number(productData.qty) || 0),
-      minQty: Math.max(0, Number(productData.minQty) || 0),
+      qty: Math.max(0, Math.round(Number(productData.qty) || 0)),
+      minQty: Math.max(0, Math.round(Number(productData.minQty) || 0)),
       cost: Math.max(0, Number(productData.cost) || 0),
       price: Math.max(0, Number(productData.price) || 0),
+      forSale: Boolean(productData.forSale),
+      category: (productData.category || '').trim().slice(0, 40),
+      description: (productData.description || '').trim().slice(0, 240),
+      showInBooking: productData.showInBooking !== undefined ? Boolean(productData.showInBooking) : true,
+      photoBase64: (productData.photoBase64 || '').trim(),
+      updatedAt: Math.max(now, Number(productData.updatedAt) || 0),
       ownerUid: userId
     };
 
@@ -1578,6 +1641,11 @@ export class MarqeiService {
           const raw = docSnap.data() as Record<string, any>;
           const createdAt = parseFirestoreMillis(raw.createdAt);
           const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
+          const productsJson = extractProductsJsonFromDoc(raw);
+          const productsTotal =
+            raw.productsTotal !== undefined && raw.productsTotal !== null
+              ? Math.max(0, Number(raw.productsTotal) || 0)
+              : resolveAppointmentProductsTotal({ productsJson });
           list.push({
             id: docSnap.id,
             clientId: String(raw.clientId || ''),
@@ -1586,6 +1654,9 @@ export class MarqeiService {
             clientPhone: String(raw.clientPhone || ''),
             service: String(raw.service || raw.serviceName || ''),
             servicesJson: extractServicesJsonFromDoc(raw),
+            productsJson,
+            productsTotal,
+            stockDeducted: Boolean(raw.stockDeducted),
             date: String(raw.date || ''),
             time: String(raw.time || '09:00'),
             duration: Number(raw.duration ?? raw.durationMinutes ?? 30) || 30,
@@ -1712,7 +1783,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
-    options?: { throwOnError?: boolean }
+    options?: { throwOnError?: boolean; products?: Product[] }
   ): Promise<PublicMirrorSyncResult> {
     if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
@@ -1730,6 +1801,8 @@ export class MarqeiService {
       }
       return 'skipped';
     }
+
+    const products = options?.products || [];
 
     return this.enqueueMirrorSync<PublicMirrorSyncResult>(userId, async () => {
       const enabled = Boolean(settings.onlineBookingEnabled);
@@ -1752,6 +1825,34 @@ export class MarqeiService {
               const cat = (s.category || '').trim().slice(0, 40);
               if (cat) entry.category = cat;
               const photoUrl = toJpegDataUrl(s.photoBase64, 80_000);
+              if (photoUrl) entry.photoDataUrl = photoUrl;
+              return entry;
+            })
+        : [];
+
+      const productsPayload = enabled
+        ? products
+            .filter(
+              (p) =>
+                Boolean(p.forSale) &&
+                p.showInBooking !== false &&
+                Number(p.price) > 0 &&
+                Number(p.qty) > 0 &&
+                p.name.trim().length > 0
+            )
+            .slice(0, 80)
+            .map((p) => {
+              const entry: Record<string, any> = {
+                id: String(p.id || ''),
+                name: p.name.trim().slice(0, 80),
+                price: Math.max(0, Number(p.price) || 0),
+                qty: Math.max(1, Math.round(Number(p.qty) || 0))
+              };
+              const desc = (p.description || '').trim().slice(0, 240);
+              if (desc) entry.description = desc;
+              const cat = (p.category || '').trim().slice(0, 40);
+              if (cat) entry.category = cat;
+              const photoUrl = toJpegDataUrl(p.photoBase64, 80_000);
               if (photoUrl) entry.photoDataUrl = photoUrl;
               return entry;
             })
@@ -1852,6 +1953,7 @@ export class MarqeiService {
         minAdvanceHours: safeMinAdvance,
         maxDaysAhead: safeMaxDays,
         services: servicesPayload,
+        products: productsPayload,
         busySlots: busySlotsPayload,
         professionals: professionalsPayload,
         primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
@@ -1939,6 +2041,21 @@ export class MarqeiService {
                 galleryPhotos: _omitGallery3,
                 ...vitrineNoImagesPayload
               } = payload;
+              if (Array.isArray(vitrineNoImagesPayload.products)) {
+                vitrineNoImagesPayload.products = vitrineNoImagesPayload.products.map(
+                  ({ photoDataUrl: _omitProdPhoto, ...rest }: Record<string, any>) => rest
+                );
+              }
+              if (Array.isArray(vitrineNoImagesPayload.services)) {
+                vitrineNoImagesPayload.services = vitrineNoImagesPayload.services.map(
+                  ({ photoDataUrl: _omitSrvPhoto, ...rest }: Record<string, any>) => rest
+                );
+              }
+              if (Array.isArray(vitrineNoImagesPayload.professionals)) {
+                vitrineNoImagesPayload.professionals = vitrineNoImagesPayload.professionals.map(
+                  ({ photoDataUrl: _omitProfPhoto, ...rest }: Record<string, any>) => rest
+                );
+              }
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), vitrineNoImagesPayload),
                 15000,
@@ -2007,7 +2124,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
-    options?: { throwOnError?: boolean }
+    options?: { throwOnError?: boolean; products?: Product[] }
   ): Promise<PublicMirrorSyncResult> {
     if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const syncMode = await this.syncPublicBookingMirror(
@@ -2018,7 +2135,7 @@ export class MarqeiService {
       blockedTimes,
       professionals,
       pendingRequests,
-      { throwOnError: options?.throwOnError ?? true }
+      { throwOnError: options?.throwOnError ?? true, products: options?.products }
     );
     const cleanOld = sanitizeSlug(oldSlug);
     const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
@@ -2077,6 +2194,7 @@ export class MarqeiService {
         minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
         maxDaysAhead: Number(raw.maxDaysAhead) || 30,
         services: Array.isArray(raw.services) ? raw.services : [],
+        products: Array.isArray(raw.products) ? raw.products : [],
         busySlots: Array.isArray(raw.busySlots) ? raw.busySlots : [],
         professionals: Array.isArray(raw.professionals) ? raw.professionals : [],
         primaryColorHex: String(raw.primaryColorHex || ''),
@@ -2166,6 +2284,7 @@ export class MarqeiService {
       minAdvanceHours: raw.minAdvanceHours !== undefined ? Number(raw.minAdvanceHours) : 2,
       maxDaysAhead: Number(raw.maxDaysAhead) || 30,
       services: Array.isArray(raw.services) ? raw.services : [],
+      products: Array.isArray(raw.products) ? raw.products : [],
       busySlots: Array.isArray(raw.busySlots) ? raw.busySlots : [],
       professionals: Array.isArray(raw.professionals) ? raw.professionals : [],
       primaryColorHex: String(raw.primaryColorHex || ''),
@@ -2262,6 +2381,13 @@ export class MarqeiService {
             const raw = docSnap.data() as Record<string, any>;
             const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
             const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
+            const parsedProducts = extractProductsArrayFromDoc(raw);
+            const resolvedProductsTotal =
+              raw.productsTotal !== undefined && raw.productsTotal !== null
+                ? Math.max(0, Number(raw.productsTotal) || 0)
+                : resolveAppointmentProductsTotal({ products: parsedProducts });
+            const reqType =
+              raw.requestType === 'product_order' ? 'product_order' : 'service_booking';
             list.push({
               id: docSnap.id,
               slug: String(raw.slug || cleanSlug),
@@ -2271,12 +2397,19 @@ export class MarqeiService {
               serviceId: String(raw.serviceId || ''),
               serviceName: String(raw.serviceName || ''),
               servicePrice: Number(raw.servicePrice) || 0,
-              durationMinutes: Math.min(720, Math.max(5, Number(raw.durationMinutes) || 30)),
+              durationMinutes:
+                reqType === 'product_order'
+                  ? 0
+                  : Math.min(720, Math.max(5, Number(raw.durationMinutes) || 30)),
               date: String(raw.date || ''),
               time: String(raw.time || ''),
               notes: String(raw.notes || ''),
               status: (raw.status as OnlineBookingRequest['status']) || 'pendente',
               autoConfirmed: Boolean(raw.autoConfirmed),
+              requestType: reqType,
+              products: parsedProducts,
+              productsTotal: resolvedProductsTotal,
+              stockDeducted: Boolean(raw.stockDeducted),
               appointmentId: raw.appointmentId ? String(raw.appointmentId) : null,
               clientId: raw.clientId ? String(raw.clientId) : null,
               rejectionReason: raw.rejectionReason ? String(raw.rejectionReason) : null,
@@ -2309,6 +2442,7 @@ export class MarqeiService {
       appointmentId?: string | null;
       clientId?: string | null;
       rejectionReason?: string | null;
+      stockDeducted?: boolean;
     }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
@@ -2326,6 +2460,9 @@ export class MarqeiService {
     if (decision.clientId) updates.clientId = decision.clientId;
     if (decision.rejectionReason && decision.rejectionReason.trim()) {
       updates.rejectionReason = decision.rejectionReason.trim().slice(0, 240);
+    }
+    if (decision.stockDeducted !== undefined) {
+      updates.stockDeducted = Boolean(decision.stockDeducted);
     }
 
     await updateDoc(doc(db, 'public_booking', cleanSlug, 'requests', requestId), updates);

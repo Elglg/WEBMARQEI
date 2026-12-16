@@ -9,14 +9,18 @@ import {
   CheckCircle2,
   XCircle,
   MessageCircle,
-  Inbox
+  Inbox,
+  ShoppingBag
 } from 'lucide-react';
 import {
   Appointment,
   BlockedTime,
   Client,
-  OnlineBookingRequest
+  OnlineBookingRequest,
+  Product,
+  Professional
 } from '../types/marqei';
+import { StaffAvatar } from './StaffAvatar';
 import {
   buildApprovalWhatsAppUrl,
   buildRejectionWhatsAppUrl,
@@ -35,6 +39,8 @@ interface OnlineBookingRequestsModalProps {
   appointments: Appointment[];
   blockedTimes: BlockedTime[];
   clients: Client[];
+  professionals?: Professional[];
+  products?: Product[];
   onOpenLinkSettings: () => void;
   onApproveRequest: (requestId: string) => Promise<{ ok: boolean; message: string }>;
   onRejectRequest: (requestId: string, reason?: string) => Promise<void>;
@@ -50,6 +56,8 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
   appointments,
   blockedTimes,
   clients,
+  professionals = [],
+  products = [],
   onOpenLinkSettings,
   onApproveRequest,
   onRejectRequest
@@ -68,6 +76,18 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
     () => requests.filter((r) => r.status !== 'pendente'),
     [requests]
   );
+
+  const profMap = useMemo(() => {
+    const map = new Map<string, Professional>();
+    professionals.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [professionals]);
+
+  const productMap = useMemo(() => {
+    const map = new Map<string, Product>();
+    products.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [products]);
 
   if (!isOpen) return null;
 
@@ -189,14 +209,21 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
               className="p-4 rounded-2xl bg-[#FDE8E8]/60 border border-[#C62828]/30 space-y-3"
             >
               <p className="text-xs font-bold text-[#C62828]">
-                Recusar pedido de {rejectTarget.clientName} ({formatIsoDateShort(rejectTarget.date)} às{' '}
-                {rejectTarget.time})?
+                {rejectTarget.requestType === 'product_order'
+                  ? `Recusar pedido de produtos de ${rejectTarget.clientName}?`
+                  : `Recusar pedido de ${rejectTarget.clientName} (${formatIsoDateShort(
+                      rejectTarget.date
+                    )} às ${rejectTarget.time})?`}
               </p>
               <input
                 type="text"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value.slice(0, 240))}
-                placeholder="Motivo opcional (ex: Horário já ocupado)"
+                placeholder={
+                  rejectTarget.requestType === 'product_order'
+                    ? 'Motivo opcional (ex: Produto esgotado)'
+                    : 'Motivo opcional (ex: Horário já ocupado)'
+                }
                 className="w-full bg-white border border-[#D6D6DC] rounded-xl px-3 py-2 text-xs text-[#0F0F12] focus:outline-none focus:border-[#C62828]"
               />
               <div className="flex justify-end gap-2">
@@ -229,8 +256,8 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
               <p className="text-xs text-[#4A4A56]">
                 {selectedTab === 'pending'
                   ? autoConfirmOnlineBooking
-                    ? 'A confirmação automática está ativa — novos agendamentos entram direto na agenda. Apenas exceções ou solicitações antigas ficam pendentes aqui.'
-                    : 'Quando uma cliente pedir horário pelo seu link, ele aparecerá aqui para você aprovar ou recusar.'
+                    ? 'A confirmação automática está ativa — novos agendamentos entram direto na agenda. Apenas pedidos de produtos ou exceções ficam pendentes aqui.'
+                    : 'Quando uma cliente pedir horário ou produtos pelo seu link, a solicitação aparecerá aqui para você aprovar ou recusar.'
                   : 'As solicitações aprovadas ou recusadas ficam registradas aqui.'}
               </p>
             </div>
@@ -239,21 +266,58 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
               {visibleList.map((req) => {
                 const isPending = req.status === 'pendente';
                 const isApproved = req.status === 'aprovado';
+                const isProductOrder = req.requestType === 'product_order';
+                const reqProducts = Array.isArray(req.products) ? req.products : [];
+                const hasProducts = reqProducts.length > 0;
                 const isAutoConfirmed =
                   isApproved &&
                   (req.autoConfirmed === true || Boolean(req.appointmentId?.startsWith('auto_')));
-                const conflictMsg = isPending
-                  ? checkAppointmentConflict(
-                      req.date,
-                      req.time,
-                      req.durationMinutes || 30,
-                      appointments,
-                      blockedTimes,
-                      clients,
-                      undefined,
-                      req.professionalId
-                    )
-                  : null;
+
+                const assignedProf = req.professionalId ? profMap.get(req.professionalId) : undefined;
+                const resolvedProfName = assignedProf?.name || req.professionalName || '';
+
+                const conflictMsg =
+                  isPending && !isProductOrder
+                    ? checkAppointmentConflict(
+                        req.date,
+                        req.time,
+                        req.durationMinutes || 30,
+                        appointments,
+                        blockedTimes,
+                        clients,
+                        undefined,
+                        req.professionalId
+                      )
+                    : null;
+
+                let stockIssueMsg: string | null = null;
+                if (isPending && hasProducts) {
+                  for (const item of reqProducts) {
+                    const catalog = productMap.get(item.productId);
+                    if (!catalog) {
+                      stockIssueMsg = `Produto "${item.name}" não está mais no estoque.`;
+                      break;
+                    }
+                    if (item.qty > catalog.qty) {
+                      stockIssueMsg = `Estoque insuficiente para "${item.name}" (disp: ${catalog.qty} un).`;
+                      break;
+                    }
+                  }
+                } else if (isPending && isProductOrder && !hasProducts) {
+                  stockIssueMsg = 'Pedido sem itens vinculados.';
+                }
+
+                const productsSubtotal =
+                  Number(req.productsTotal) > 0
+                    ? Number(req.productsTotal)
+                    : reqProducts.reduce(
+                        (s, item) => s + (Number(item.unitPrice) || 0) * Math.max(1, item.qty || 1),
+                        0
+                      );
+                const combinedTotal = isProductOrder
+                  ? productsSubtotal || Number(req.servicePrice) || 0
+                  : (Number(req.servicePrice) || 0) + productsSubtotal;
+
                 const waUrl = isApproved
                   ? buildApprovalWhatsAppUrl(req, businessName)
                   : !isPending
@@ -275,7 +339,16 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
                           <span>{req.clientPhone}</span>
                         </p>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center flex-wrap justify-end gap-1.5 shrink-0">
+                        {isProductOrder ? (
+                          <span className="px-2 py-0.5 rounded-md bg-[#FFF0E2] border border-[#FF7A1A]/35 text-[#D95500] text-[10px] font-bold uppercase tracking-wide">
+                            Pedido de Produto
+                          </span>
+                        ) : hasProducts ? (
+                          <span className="px-2 py-0.5 rounded-md bg-[#DBEAFE] border border-blue-200 text-[#1D4ED8] text-[10px] font-bold uppercase tracking-wide">
+                            Agendamento + Produtos
+                          </span>
+                        ) : null}
                         {isAutoConfirmed && (
                           <span className="px-2 py-0.5 rounded-md bg-[#E5F7EC] border border-[#0F7838]/25 text-[#0F7838] text-[10px] font-bold uppercase tracking-wide">
                             Confirmado auto
@@ -295,21 +368,59 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
                       </div>
                     </div>
 
-                    <div className="p-3 rounded-xl bg-[#F6F6F8] space-y-1 text-xs">
-                      <p className="font-bold text-[#0F0F12]">
-                        {req.serviceName} · {formatMoney(req.servicePrice)} ({req.durationMinutes} min)
-                      </p>
-                      {req.professionalName && (
-                        <p className="font-semibold text-[#D95500]">
-                          Profissional: {req.professionalName}
+                    <div className="p-3 rounded-xl bg-[#F6F6F8] space-y-1.5 text-xs">
+                      {!isProductOrder ? (
+                        <>
+                          <p className="font-bold text-[#0F0F12]">
+                            {req.serviceName} · {formatMoney(req.servicePrice)} ({req.durationMinutes} min)
+                          </p>
+                          {resolvedProfName && (
+                            <div className="flex items-center gap-1.5 font-semibold text-[#D95500]">
+                              <StaffAvatar
+                                name={resolvedProfName}
+                                photoBase64={assignedProf?.photoBase64}
+                                colorHex={assignedProf?.colorHex}
+                                size="xs"
+                              />
+                              <span>Profissional: {resolvedProfName}</span>
+                            </div>
+                          )}
+                          <p className="text-[#26262E] inline-flex items-center gap-1.5 tabular-nums">
+                            <Calendar className="w-3.5 h-3.5 text-[#FF7A1A]" />
+                            <span>
+                              {formatIsoDateShort(req.date)} às {req.time}
+                            </span>
+                          </p>
+                        </>
+                      ) : (
+                        <p className="font-bold text-[#0F0F12] inline-flex items-center gap-1.5">
+                          <ShoppingBag className="w-3.5 h-3.5 text-[#FF7A1A]" />
+                          <span>Retirada no local</span>
                         </p>
                       )}
-                      <p className="text-[#26262E] inline-flex items-center gap-1.5 tabular-nums">
-                        <Calendar className="w-3.5 h-3.5 text-[#FF7A1A]" />
-                        <span>
-                          {formatIsoDateShort(req.date)} às {req.time}
-                        </span>
-                      </p>
+
+                      {hasProducts && (
+                        <div className="pt-1.5 border-t border-[#D6D6DC]/70 space-y-1">
+                          {reqProducts.map((item, idx) => (
+                            <div
+                              key={`${item.productId || item.name}-${idx}`}
+                              className="flex items-center justify-between text-[11px] text-[#0F0F12]"
+                            >
+                              <span>
+                                {item.qty}× {item.name}
+                              </span>
+                              <span className="font-semibold tabular-nums">
+                                {formatMoney((item.unitPrice || 0) * Math.max(1, item.qty || 1))}
+                              </span>
+                            </div>
+                          ))}
+                          <div className="flex items-center justify-between text-xs font-extrabold text-[#0F7838] pt-1 border-t border-[#D6D6DC]/50 tabular-nums">
+                            <span>{isProductOrder ? 'Total do pedido' : 'Total geral'}</span>
+                            <span>{formatMoney(combinedTotal)}</span>
+                          </div>
+                        </div>
+                      )}
+
                       {req.notes && (
                         <p className="text-[#4A4A56] pt-1">Obs: {req.notes}</p>
                       )}
@@ -327,11 +438,18 @@ export const OnlineBookingRequestsModal: React.FC<OnlineBookingRequestsModalProp
                       </div>
                     )}
 
+                    {stockIssueMsg && (
+                      <div className="p-2.5 rounded-xl bg-[#FDE8E8] border border-[#C62828]/30 text-[#C62828] text-[11px] font-semibold flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{stockIssueMsg}</span>
+                      </div>
+                    )}
+
                     {isPending ? (
                       <div className="grid grid-cols-3 gap-2 pt-1">
                         <button
                           type="button"
-                          disabled={busyId === req.id || Boolean(conflictMsg)}
+                          disabled={busyId === req.id || Boolean(conflictMsg) || Boolean(stockIssueMsg)}
                           onClick={() => handleApprove(req)}
                           className="min-h-[42px] px-2 rounded-xl bg-[#0F7838] hover:bg-[#094820] text-white text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer disabled:opacity-40"
                         >

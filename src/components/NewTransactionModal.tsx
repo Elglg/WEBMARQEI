@@ -27,7 +27,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
   const [selectedClientId, setSelectedClientId] = useState('');
   const [date, setDate] = useState(getTodayIsoDate());
   const [value, setValue] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Pix');
+  const [paymentMethod, setPaymentMethod] = useState<NonNullable<Transaction['paymentMethod']>>('Pix');
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
@@ -38,7 +38,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
       setSelectedClientId(editingTransaction.clientId || '');
       setDate(editingTransaction.date || getTodayIsoDate());
       setValue((editingTransaction.value || 0).toFixed(2).replace('.', ','));
-      setPaymentMethod((editingTransaction.paymentMethod as PaymentMethod) || 'Pix');
+      setPaymentMethod((editingTransaction.paymentMethod as NonNullable<Transaction['paymentMethod']>) || 'Pix');
     } else {
       setType('entrada');
       setDesc('');
@@ -221,6 +221,19 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
                 </button>
               ))}
             </div>
+            {editingTransaction?.paymentMethod === 'Online / Retirada' && (
+              <button
+                type="button"
+                onClick={() => setPaymentMethod('Online / Retirada')}
+                className={`mt-2 w-full py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  paymentMethod === 'Online / Retirada'
+                    ? 'bg-[#0F7838] text-white'
+                    : 'bg-[#F6F6F8] text-[#26262E] hover:bg-gray-200'
+                }`}
+              >
+                Online / Retirada
+              </button>
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-100">

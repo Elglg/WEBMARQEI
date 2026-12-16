@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowUp, ArrowDown, Plus, Lock, Users } from 'lucide-react';
 import { Appointment, Client, Professional, Transaction, UserRole } from '../types/marqei';
+import { StaffAvatar } from './StaffAvatar';
 import {
   formatDateDisplay,
   formatMoney,
@@ -38,6 +39,12 @@ export const MobileFinancialView: React.FC<MobileFinancialViewProps> = ({
     clients.forEach((c) => map.set(c.id, c));
     return map;
   }, [clients]);
+
+  const profMap = useMemo(() => {
+    const map = new Map<string, Professional>();
+    professionals.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [professionals]);
 
   const totalEntradas = useMemo(
     () => transactions.filter((t) => t.type === 'entrada').reduce((sum, t) => sum + (t.value || 0), 0),
@@ -159,16 +166,20 @@ export const MobileFinancialView: React.FC<MobileFinancialViewProps> = ({
             </p>
           ) : (
             <div className="space-y-2.5">
-              {profSummaries.map((item) => (
+              {profSummaries.map((item) => {
+                const prof = profMap.get(item.professionalId);
+                return (
                 <div
                   key={item.professionalId}
                   className="p-3 rounded-xl bg-[#F6F6F8] border border-[#D6D6DC]/60 space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: item.colorHex }}
+                      <StaffAvatar
+                        name={item.professionalName}
+                        photoBase64={prof?.photoBase64}
+                        colorHex={item.colorHex}
+                        size="sm"
                       />
                       <span className="text-xs font-bold text-[#0F0F12] truncate">
                         {item.professionalName}
@@ -201,7 +212,8 @@ export const MobileFinancialView: React.FC<MobileFinancialViewProps> = ({
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               <div className="pt-2 border-t border-gray-100 grid grid-cols-3 gap-2 text-xs">
                 <div>

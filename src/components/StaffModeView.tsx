@@ -9,7 +9,8 @@ import {
   X,
   Clock,
   Percent,
-  Check
+  Check,
+  ShoppingBag
 } from 'lucide-react';
 import {
   Appointment,
@@ -20,16 +21,20 @@ import {
 } from '../types/marqei';
 import {
   calculateCommissionAmount,
+  decodeAppointmentProducts,
   effectiveCommissionPercent,
   formatIsoDateShort,
   formatMoney,
+  getAppointmentServicesOnlyValue,
   getTodayIsoDate,
   isFinalizedAppointment,
+  resolveAppointmentProductsTotal,
   resolveAppointmentServices,
   resolveBusinessLogoSrc
 } from '../utils/marqeiUtils';
 import { MobileAgendaView } from './MobileAgendaView';
 import { PWAInstallButton } from './PWAInstallButton';
+import { StaffAvatar } from './StaffAvatar';
 
 export type StaffTab = 'agenda' | 'comissoes';
 
@@ -179,9 +184,11 @@ export const StaffModeView: React.FC<StaffModeViewProps> = ({
                 {resolvedBusinessName}
               </h1>
               <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: resolvedColorHex }}
+                <StaffAvatar
+                  name={resolvedProfName}
+                  photoBase64={effectiveProf.photoBase64}
+                  colorHex={resolvedColorHex}
+                  size="xs"
                 />
                 <span className="text-xs font-semibold text-[#4A4A56] truncate">
                   {resolvedProfName}
@@ -332,16 +339,12 @@ export const StaffModeView: React.FC<StaffModeViewProps> = ({
             {/* Card Resumo */}
             <div className="bg-white rounded-2xl p-4 sm:p-5 border border-[#D6D6DC] space-y-3.5">
               <div className="flex items-center gap-3">
-                <div
-                  className="w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-sm shrink-0 border-2"
-                  style={{
-                    color: resolvedColorHex,
-                    borderColor: resolvedColorHex,
-                    backgroundColor: `${resolvedColorHex}22`
-                  }}
-                >
-                  {(resolvedProfName.trim()[0] || 'P').toUpperCase()}
-                </div>
+                <StaffAvatar
+                  name={resolvedProfName}
+                  photoBase64={effectiveProf.photoBase64}
+                  colorHex={resolvedColorHex}
+                  size="md"
+                />
                 <div className="min-w-0">
                   <p className="font-bold text-sm text-[#0F0F12] truncate">{resolvedProfName}</p>
                   <p className="text-xs text-[#4A4A56]">
@@ -399,6 +402,7 @@ export const StaffModeView: React.FC<StaffModeViewProps> = ({
                 {finalizedInPeriod.map((appt) => {
                   const pct = effectiveCommissionPercent(appt, effectiveProf);
                   const earned = calculateCommissionAmount(appt, effectiveProf);
+                  const serviceBase = getAppointmentServicesOnlyValue(appt);
                   const clientDisplay = appt.clientNameSnapshot || appt.clientName || 'Cliente';
 
                   return (
@@ -415,7 +419,7 @@ export const StaffModeView: React.FC<StaffModeViewProps> = ({
                         <p className="text-xs text-[#4A4A56] truncate">{appt.service}</p>
                         <p className="text-[11px] text-[#4A4A56] tabular-nums">
                           {formatIsoDateShort(appt.date)} às {appt.time} · Serviço{' '}
-                          {formatMoney(appt.value)}
+                          {formatMoney(serviceBase)}
                         </p>
                       </div>
 
@@ -497,6 +501,9 @@ const StaffAppointmentDetailModal: React.FC<StaffAppointmentDetailModalProps> = 
   const clientDisplay =
     appointment.clientNameSnapshot || appointment.clientName || 'Cliente';
   const parsedServices = resolveAppointmentServices(appointment);
+  const attachedProducts = decodeAppointmentProducts(appointment.productsJson);
+  const productsTotal = resolveAppointmentProductsTotal(appointment);
+  const servicesOnlyValue = getAppointmentServicesOnlyValue(appointment);
   const pct = effectiveCommissionPercent(appointment, professional);
   const commissionAmount = calculateCommissionAmount(appointment, professional);
 
@@ -559,11 +566,33 @@ const StaffAppointmentDetailModal: React.FC<StaffAppointmentDetailModalProps> = 
                   {appointment.service}
                 </span>
                 <span className="font-bold text-[#0F0F12] tabular-nums shrink-0">
-                  {formatMoney(appointment.value)}
+                  {formatMoney(servicesOnlyValue)}
                 </span>
               </div>
             )}
           </div>
+
+          {attachedProducts.length > 0 && (
+            <div className="border-t border-[#D6D6DC]/70 pt-2.5 space-y-1">
+              <p className="text-[11px] font-bold text-[#0F7838] inline-flex items-center gap-1">
+                <ShoppingBag className="w-3 h-3" />
+                <span>Produtos vinculados ({formatMoney(productsTotal)})</span>
+              </p>
+              {attachedProducts.map((item, idx) => (
+                <div
+                  key={`${item.productId || item.name}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-[11px] text-[#4A4A56]"
+                >
+                  <span className="truncate">
+                    {item.qty}× {item.name}
+                  </span>
+                  <span className="font-semibold tabular-nums shrink-0">
+                    {formatMoney((item.unitPrice || 0) * Math.max(1, item.qty || 1))}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="p-3.5 rounded-2xl bg-[#FFF0E2] border border-[#FF7A1A]/35 flex items-center justify-between gap-3">
@@ -572,7 +601,7 @@ const StaffAppointmentDetailModal: React.FC<StaffAppointmentDetailModalProps> = 
             <div className="min-w-0">
               <p className="text-xs font-bold text-[#D95500]">Sua comissão</p>
               <p className="text-[11px] text-[#0F0F12] tabular-nums truncate">
-                {pct.toFixed(0)}% sobre {formatMoney(appointment.value)}
+                {pct.toFixed(0)}% sobre {formatMoney(servicesOnlyValue)}
               </p>
             </div>
           </div>

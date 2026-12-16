@@ -12,16 +12,20 @@ import {
   ArrowLeft,
   AtSign,
   Camera,
-  Upload
+  Upload,
+  Crop
 } from 'lucide-react';
 import { Professional } from '../types/marqei';
 import {
-  compressImageFileToBase64,
+  cropImageSrcToSquareBase64,
   IMAGE_LIMITS,
   PROFESSIONAL_PALETTE_HEX,
+  readImageFileAsEditableDataUrl,
   resolveBusinessLogoSrc
 } from '../utils/marqeiUtils';
 import { ErrorPopupToast } from './ErrorPopupToast';
+import { CircularPhotoCropDialog, CropSourceImage } from './CircularPhotoCropDialog';
+import { StaffAvatar } from './StaffAvatar';
 
 interface EquipeModalProps {
   isOpen: boolean;
@@ -68,6 +72,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
   const [availableOnline, setAvailableOnline] = useState(true);
   const [photoBase64, setPhotoBase64] = useState('');
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
+  const [cropSource, setCropSource] = useState<CropSourceImage | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [errorField, setErrorField] = useState<'name' | 'email' | null>(null);
@@ -167,6 +172,21 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setIsFormOpen(true);
   };
 
+  const openCircularCropperWithSrc = (src: string) => {
+    const img = new Image();
+    img.onload = () => {
+      setCropSource({
+        src,
+        naturalWidth: Math.max(1, img.naturalWidth || img.width),
+        naturalHeight: Math.max(1, img.naturalHeight || img.height)
+      });
+    };
+    img.onerror = () => {
+      setErrorMsg('Não foi possível abrir o recorte circular para esta foto.');
+    };
+    img.src = src;
+  };
+
   const handleSelectPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -174,15 +194,36 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
     setErrorMsg('');
     setIsProcessingPhoto(true);
     try {
-      const optimized = await compressImageFileToBase64(
-        file,
-        IMAGE_LIMITS.THUMBNAIL_MAX_SIZE,
-        0.78,
-        IMAGE_LIMITS.THUMBNAIL_MAX_BYTES
-      );
-      setPhotoBase64(optimized);
+      const editableDataUrl = await readImageFileAsEditableDataUrl(file, 1280);
+      openCircularCropperWithSrc(editableDataUrl);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Não foi possível carregar a foto do profissional.');
+    } finally {
+      setIsProcessingPhoto(false);
+    }
+  };
+
+  const handleConfirmCircularCrop = async (
+    zoom: number,
+    panNormX: number,
+    panNormY: number
+  ) => {
+    if (!cropSource) return;
+    const targetSrc = cropSource.src;
+    setCropSource(null);
+    setIsProcessingPhoto(true);
+    setErrorMsg('');
+    try {
+      const optimized = await cropImageSrcToSquareBase64(targetSrc, {
+        zoom,
+        panNormX,
+        panNormY,
+        targetSize: IMAGE_LIMITS.STAFF_PHOTO_SIZE,
+        maxEncodedBytes: IMAGE_LIMITS.THUMBNAIL_MAX_BYTES
+      });
+      setPhotoBase64(optimized);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível otimizar a foto recortada.');
     } finally {
       setIsProcessingPhoto(false);
     }
@@ -345,24 +386,12 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                           prof.active ? 'bg-white' : 'bg-[#F6F6F8] opacity-80'
                         }`}
                       >
-                        <div
-                          className="w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-sm shrink-0 border-2 overflow-hidden"
-                          style={{
-                            color,
-                            borderColor: color,
-                            backgroundColor: `${color}22`
-                          }}
-                        >
-                          {resolveBusinessLogoSrc(prof.photoBase64) ? (
-                            <img
-                              src={resolveBusinessLogoSrc(prof.photoBase64)}
-                              alt={prof.name}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            (prof.name.trim()[0] || 'P').toUpperCase()
-                          )}
-                        </div>
+                        <StaffAvatar
+                          name={prof.name}
+                          photoBase64={prof.photoBase64}
+                          colorHex={color}
+                          size="md"
+                        />
 
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
@@ -420,7 +449,7 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
             </>
           ) : (
             <form noValidate onSubmit={handleSave} className="space-y-4">
-              {/* Foto opcional do profissional */}
+              {/* Foto opcional do profissional com recorte circular */}
               <div className="p-3.5 rounded-2xl bg-[#F6F6F8] border border-[#D6D6DC]/80 flex items-center gap-3.5">
                 <button
                   type="button"
@@ -430,7 +459,9 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                   style={{ borderColor: colorHex }}
                   title="Foto do profissional (opcional)"
                 >
-                  {resolveBusinessLogoSrc(photoBase64) ? (
+                  {isProcessingPhoto ? (
+                    <div className="w-5 h-5 rounded-full border-2 border-[#FF7A1A] border-t-transparent animate-spin" />
+                  ) : resolveBusinessLogoSrc(photoBase64) ? (
                     <img
                       src={resolveBusinessLogoSrc(photoBase64)}
                       alt={name || 'Profissional'}
@@ -442,7 +473,9 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                 </button>
                 <div className="flex-1 min-w-0 space-y-1.5">
                   <p className="text-xs font-bold text-[#0F0F12]">Foto do profissional (opcional)</p>
-                  <p className="text-[11px] text-[#4A4A56]">Exibida no agendamento online.</p>
+                  <p className="text-[11px] text-[#4A4A56]">
+                    Recorte circular exibido no painel e no link público.
+                  </p>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -451,17 +484,28 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
                       className="px-2.5 py-1 rounded-lg bg-white border border-[#D6D6DC] text-[11px] font-bold text-[#0F0F12] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                     >
                       <Upload className="w-3 h-3 text-[#FF7A1A]" />
-                      <span>{isProcessingPhoto ? 'Carregando...' : photoBase64 ? 'Alterar' : 'Escolher'}</span>
+                      <span>{isProcessingPhoto ? 'Carregando...' : photoBase64 ? 'Trocar' : 'Escolher'}</span>
                     </button>
-                    {photoBase64 && (
-                      <button
-                        type="button"
-                        onClick={() => setPhotoBase64('')}
-                        className="px-2.5 py-1 rounded-lg bg-[#FDE8E8] text-[#C62828] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Remover</span>
-                      </button>
+                    {resolveBusinessLogoSrc(photoBase64) && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isProcessingPhoto}
+                          onClick={() => openCircularCropperWithSrc(resolveBusinessLogoSrc(photoBase64))}
+                          className="px-2.5 py-1 rounded-lg bg-white border border-[#FF7A1A]/70 text-[11px] font-bold text-[#D95500] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <Crop className="w-3 h-3" />
+                          <span>Ajustar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPhotoBase64('')}
+                          className="px-2.5 py-1 rounded-lg bg-[#FDE8E8] text-[#C62828] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remover</span>
+                        </button>
+                      </>
                     )}
                   </div>
                   <input
@@ -701,6 +745,15 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
           )}
         </div>
       </div>
+
+      {cropSource && (
+        <CircularPhotoCropDialog
+          source={cropSource}
+          subjectLabel={name}
+          onCancel={() => setCropSource(null)}
+          onConfirmCrop={handleConfirmCircularCrop}
+        />
+      )}
     </div>
   );
 };

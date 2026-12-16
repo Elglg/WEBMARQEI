@@ -8,20 +8,27 @@ import {
   ChevronDown,
   Search,
   Check,
-  Trash2
+  Trash2,
+  ShoppingBag,
+  Minus
 } from 'lucide-react';
 import { ErrorPopupToast } from './ErrorPopupToast';
+import { StaffAvatar } from './StaffAvatar';
 import {
   Appointment,
+  AppointmentProductEntry,
   AppointmentServiceEntry,
   AppointmentStatus,
   BlockedTime,
   Client,
+  Product,
   Professional,
   ServiceItem
 } from '../types/marqei';
 import {
   checkAppointmentConflict,
+  decodeAppointmentProducts,
+  encodeAppointmentProducts,
   encodeAppointmentServices,
   formatMoney,
   resolveAppointmentServices
@@ -32,6 +39,7 @@ interface AppointmentModalProps {
   onClose: () => void;
   clients: Client[];
   services: ServiceItem[];
+  products?: Product[];
   appointments: Appointment[];
   blockedTimes: BlockedTime[];
   selectedDate: string;
@@ -47,6 +55,9 @@ interface AppointmentModalProps {
     clientPhone?: string;
     service: string;
     servicesJson?: string;
+    productsJson?: string;
+    productsTotal?: number;
+    stockDeducted?: boolean;
     date: string;
     time: string;
     duration: number;
@@ -69,6 +80,7 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   onClose,
   clients,
   services,
+  products = [],
   appointments,
   blockedTimes,
   selectedDate,
@@ -90,6 +102,9 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   const [selectedServices, setSelectedServices] = useState<AppointmentServiceEntry[]>([]);
   const [isServicePickerOpen, setIsServicePickerOpen] = useState(false);
   const [customServiceName, setCustomServiceName] = useState('');
+
+  const [selectedProducts, setSelectedProducts] = useState<AppointmentProductEntry[]>([]);
+  const [isProductPickerOpen, setIsProductPickerOpen] = useState(false);
 
   const [date, setDate] = useState(selectedDate);
   const [time, setTime] = useState('14:00');
@@ -117,17 +132,39 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
     [professionals]
   );
 
+  // Quantidade previamente baixada neste agendamento em edição (para validar deltas)
+  const previouslyDeductedByProductId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (editingAppointment?.stockDeducted && editingAppointment.status !== 'cancelado') {
+      for (const item of decodeAppointmentProducts(editingAppointment.productsJson)) {
+        if (item.productId) {
+          map.set(item.productId, (map.get(item.productId) || 0) + item.qty);
+        }
+      }
+    }
+    return map;
+  }, [editingAppointment]);
+
+  const saleCatalogProducts = useMemo(() => {
+    const attachedIds = new Set(selectedProducts.map((p) => p.productId));
+    return products
+      .filter((p) => (p.forSale && p.qty > 0) || previouslyDeductedByProductId.has(p.id) || attachedIds.has(p.id))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+  }, [products, selectedProducts, previouslyDeductedByProductId]);
+
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
     setErrorField(null);
     setIsClientPickerOpen(false);
     setIsServicePickerOpen(false);
+    setIsProductPickerOpen(false);
 
     if (editingAppointment) {
       setClientId(editingAppointment.clientId);
       const decoded = resolveAppointmentServices(editingAppointment);
       setSelectedServices(decoded);
+      setSelectedProducts(decodeAppointmentProducts(editingAppointment.productsJson));
       setDate(editingAppointment.date);
       setTime(editingAppointment.time || '14:00');
       const totalMin = editingAppointment.duration || 30;
@@ -147,12 +184,9 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
       }
       setRepeatAppointment(false);
     } else {
-      if (preselectedClientId) {
-        setClientId(preselectedClientId);
-      } else {
-        setClientId('');
-      }
+      setClientId(preselectedClientId || '');
       setSelectedServices([]);
+      setSelectedProducts([]);
       setDate(selectedDate);
       setTime(initialTime || '14:00');
       setHours(1);
@@ -172,6 +206,24 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   const selectedClient = clients.find((c) => c.id === clientId);
   const totalDurationMinutes = Math.max(5, hours * 60 + minutes);
 
+  const productsTotal = selectedProducts.reduce(
+    (sum, item) => sum + (Number(item.unitPrice) || 0) * Math.max(1, Number(item.qty) || 1),
+    0
+  );
+  const parsedTotalValue = Math.max(
+    0,
+    parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0
+  );
+  const estimatedServicesBase = Math.max(0, parsedTotalValue - productsTotal);
+
+  const getMaxAvailableForProduct = (productId: string): number => {
+    const catalog = products.find((p) => p.id === productId);
+    const catalogQty = catalog ? Math.max(0, catalog.qty) : 0;
+    const prevQty = previouslyDeductedByProductId.get(productId) || 0;
+    const repeatMultiplier = !editingAppointment && repeatAppointment ? Math.max(2, repeatCount || 1) : 1;
+    return Math.floor((catalogQty + prevQty) / repeatMultiplier);
+  };
+
   const quickDurationPills = [
     { label: '30 min', h: 0, m: 30 },
     { label: '45 min', h: 0, m: 45 },
@@ -183,13 +235,23 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
 
   const allHours = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, '0')}:00`);
 
-  const syncTotalsFromServices = (list: AppointmentServiceEntry[]) => {
-    if (list.length === 0) return;
-    const sumPrice = list.reduce((s, item) => s + (item.price || 0), 0);
-    const sumDur = list.reduce((s, item) => s + (item.durationMinutes || 30), 0);
-    setValue(sumPrice.toFixed(2).replace('.', ','));
-    setHours(Math.floor(sumDur / 60));
-    setMinutes(sumDur % 60);
+  const syncTotalsFromServicesAndProducts = (
+    srvList: AppointmentServiceEntry[],
+    prodList: AppointmentProductEntry[]
+  ) => {
+    const prodSum = prodList.reduce(
+      (s, p) => s + (Number(p.unitPrice) || 0) * Math.max(1, Number(p.qty) || 1),
+      0
+    );
+    if (srvList.length > 0) {
+      const srvSum = srvList.reduce((s, item) => s + (item.price || 0), 0);
+      const sumDur = srvList.reduce((s, item) => s + (item.durationMinutes || 30), 0);
+      setValue((srvSum + prodSum).toFixed(2).replace('.', ','));
+      setHours(Math.floor(sumDur / 60));
+      setMinutes(sumDur % 60);
+    } else if (prodSum > 0) {
+      setValue(prodSum.toFixed(2).replace('.', ','));
+    }
   };
 
   const scrollToErrorField = (field: 'client' | 'service' | 'datetime') => {
@@ -219,7 +281,7 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
   const handleAddService = (entry: AppointmentServiceEntry) => {
     const next = [...selectedServices, entry];
     setSelectedServices(next);
-    syncTotalsFromServices(next);
+    syncTotalsFromServicesAndProducts(next, selectedProducts);
     setIsServicePickerOpen(false);
     if (errorField === 'service') {
       setErrorField(null);
@@ -231,8 +293,58 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
     const next = selectedServices.filter((_, i) => i !== idx);
     setSelectedServices(next);
     if (next.length > 0) {
-      syncTotalsFromServices(next);
+      syncTotalsFromServicesAndProducts(next, selectedProducts);
     }
+  };
+
+  const handleUpdateProductQty = (catalogProd: Product, nextQtyRaw: number) => {
+    const maxAvail = getMaxAvailableForProduct(catalogProd.id);
+    const nextQty = Math.max(0, Math.min(maxAvail, nextQtyRaw));
+    const existingIdx = selectedProducts.findIndex((p) => p.productId === catalogProd.id);
+    const oldProductsTotal = selectedProducts.reduce(
+      (s, p) => s + (p.unitPrice || 0) * Math.max(1, p.qty || 1),
+      0
+    );
+
+    let nextList: AppointmentProductEntry[];
+    if (nextQty <= 0) {
+      nextList = selectedProducts.filter((p) => p.productId !== catalogProd.id);
+    } else if (existingIdx >= 0) {
+      nextList = selectedProducts.map((p, idx) =>
+        idx === existingIdx ? { ...p, qty: nextQty, unitPrice: catalogProd.price || p.unitPrice } : p
+      );
+    } else {
+      nextList = [
+        ...selectedProducts,
+        {
+          productId: catalogProd.id,
+          name: catalogProd.name,
+          unitPrice: catalogProd.price || 0,
+          qty: nextQty
+        }
+      ];
+    }
+
+    setSelectedProducts(nextList);
+    const nextProductsTotal = nextList.reduce(
+      (s, p) => s + (p.unitPrice || 0) * Math.max(1, p.qty || 1),
+      0
+    );
+    const delta = nextProductsTotal - oldProductsTotal;
+    const currentParsed = parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0;
+    const nextVal = Math.max(0, currentParsed + delta);
+    setValue(nextVal > 0 ? nextVal.toFixed(2).replace('.', ',') : '');
+  };
+
+  const handleRemoveAttachedProduct = (productId: string) => {
+    const target = selectedProducts.find((p) => p.productId === productId);
+    if (!target) return;
+    const removedVal = (target.unitPrice || 0) * Math.max(1, target.qty || 1);
+    const nextList = selectedProducts.filter((p) => p.productId !== productId);
+    setSelectedProducts(nextList);
+    const currentParsed = parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0;
+    const nextVal = Math.max(0, currentParsed - removedVal);
+    setValue(nextVal > 0 ? nextVal.toFixed(2).replace('.', ',') : '');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -271,6 +383,21 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
       return;
     }
 
+    // Valida estoque dos produtos vinculados
+    const sessionsToSave = !editingAppointment && repeatAppointment ? Math.max(2, Math.min(24, repeatCount || 4)) : 1;
+    for (const attached of selectedProducts) {
+      const catalog = products.find((p) => p.id === attached.productId);
+      const prevQty = previouslyDeductedByProductId.get(attached.productId) || 0;
+      const availableTotal = (catalog?.qty ?? 0) + prevQty;
+      const neededTotal = attached.qty * sessionsToSave;
+      if (neededTotal > availableTotal) {
+        setErrorMsg(
+          `Estoque insuficiente para ${attached.name}. Disponível: ${availableTotal} un.`
+        );
+        return;
+      }
+    }
+
     const entries: AppointmentServiceEntry[] =
       selectedServices.length > 0
         ? selectedServices
@@ -278,13 +405,14 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
             {
               serviceId: '',
               name: customServiceName.trim(),
-              price: parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0,
+              price: Math.max(0, (parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0) - productsTotal),
               durationMinutes: totalDurationMinutes
             }
           ];
 
     const serviceJoined = entries.map((s) => s.name).join(' + ');
     const servicesJson = encodeAppointmentServices(entries);
+    const productsJson = encodeAppointmentProducts(selectedProducts);
     const parsedValue = Math.max(0, parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0);
 
     const conflict = checkAppointmentConflict(
@@ -329,6 +457,9 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
         clientPhone: chosenClientObj?.phone || editingAppointment?.clientPhone || '',
         service: serviceJoined,
         servicesJson,
+        productsJson,
+        productsTotal,
+        stockDeducted: selectedProducts.length > 0,
         date,
         time,
         duration: totalDurationMinutes,
@@ -343,6 +474,8 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
         commissionPercent: parsedCommission
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar o agendamento.');
     } finally {
       setIsSubmitting(false);
     }
@@ -474,7 +607,7 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
             </div>
           )}
 
-          {/* 2. SERVIÇOS DO AGENDAMENTO (Multi-serviço como no Android) */}
+          {/* 2. SERVIÇOS DO AGENDAMENTO */}
           <div
             ref={serviceSectionRef}
             className={`rounded-2xl p-4 bg-white space-y-2.5 transition ${
@@ -601,7 +734,10 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                         handleAddService({
                           serviceId: '',
                           name: customServiceName.trim(),
-                          price: parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0,
+                          price: Math.max(
+                            0,
+                            (parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0) - productsTotal
+                          ),
                           durationMinutes: totalDurationMinutes
                         });
                         setCustomServiceName('');
@@ -613,6 +749,129 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* 2B. PRODUTOS ANEXADOS (OPCIONAL) */}
+          {(saleCatalogProducts.length > 0 || selectedProducts.length > 0) && (
+            <div className="rounded-2xl p-4 bg-white border border-[#D6D6DC] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#0F0F12] inline-flex items-center gap-1.5">
+                  <ShoppingBag className="w-3.5 h-3.5 text-[#FF7A1A]" />
+                  <span>Produtos vendidos junto (opcional)</span>
+                </span>
+                {productsTotal > 0 && (
+                  <span className="text-xs font-bold text-[#0F7838] tabular-nums">
+                    + {formatMoney(productsTotal)}
+                  </span>
+                )}
+              </div>
+
+              {selectedProducts.length > 0 && (
+                <div className="space-y-1.5">
+                  {selectedProducts.map((item) => {
+                    const catalog = products.find((p) => p.id === item.productId);
+                    const maxAvail = getMaxAvailableForProduct(item.productId);
+                    return (
+                      <div
+                        key={item.productId}
+                        className="flex items-center justify-between gap-2 bg-[#E5F7EC]/55 border border-[#0F7838]/25 rounded-xl px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold text-[#0F0F12] truncate">{item.name}</p>
+                          <p className="text-[11px] text-[#4A4A56] tabular-nums">
+                            {item.qty}× {formatMoney(item.unitPrice)} ={' '}
+                            <span className="font-bold text-[#0F7838]">
+                              {formatMoney(item.unitPrice * item.qty)}
+                            </span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {catalog && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateProductQty(catalog, item.qty - 1)}
+                                className="w-7 h-7 rounded-lg bg-white border border-[#D6D6DC] flex items-center justify-center text-[#0F0F12] cursor-pointer"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={item.qty >= maxAvail}
+                                onClick={() => handleUpdateProductQty(catalog, item.qty + 1)}
+                                className="w-7 h-7 rounded-lg bg-white border border-[#D6D6DC] flex items-center justify-center text-[#0F0F12] disabled:opacity-40 cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAttachedProduct(item.productId)}
+                            className="p-1.5 text-[#C62828] hover:bg-white rounded-lg cursor-pointer"
+                            title="Remover produto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsProductPickerOpen((o) => !o)}
+                className="w-full py-2.5 px-4 border border-[#0F7838]/40 rounded-xl text-[#0F7838] font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-[#E5F7EC]/50 transition cursor-pointer"
+              >
+                <span>
+                  {isProductPickerOpen ? 'Fechar catálogo de produtos' : '+ Anexar produto do estoque'}
+                </span>
+              </button>
+
+              {isProductPickerOpen && (
+                <div className="space-y-1.5 max-h-44 overflow-y-auto pt-1">
+                  {saleCatalogProducts.map((prod) => {
+                    const currentEntry = selectedProducts.find((p) => p.productId === prod.id);
+                    const selectedQty = currentEntry?.qty || 0;
+                    const maxAvail = getMaxAvailableForProduct(prod.id);
+                    return (
+                      <div
+                        key={prod.id}
+                        className="p-2.5 bg-[#F6F6F8] border border-[#D6D6DC] rounded-xl flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-[#0F0F12] truncate">{prod.name}</p>
+                          <p className="text-[11px] text-[#4A4A56] tabular-nums">
+                            {formatMoney(prod.price)} · Disp: {maxAvail} un
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={selectedQty <= 0}
+                            onClick={() => handleUpdateProductQty(prod, selectedQty - 1)}
+                            className="w-7 h-7 rounded-lg bg-white border border-[#D6D6DC] flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <span className="w-5 text-center font-bold tabular-nums">{selectedQty}</span>
+                          <button
+                            type="button"
+                            disabled={selectedQty >= maxAvail}
+                            onClick={() => handleUpdateProductQty(prod, selectedQty + 1)}
+                            className="w-7 h-7 rounded-lg bg-[#0F7838] text-white flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -773,7 +1032,9 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
           {/* 5. VALOR TOTAL */}
           <div>
             <div className="border border-[#D6D6DC] rounded-2xl px-4 py-3 bg-white">
-              <span className="text-[10px] text-[#4A4A56] block font-medium">Valor Total (R$)</span>
+              <span className="text-[10px] text-[#4A4A56] block font-medium">
+                {productsTotal > 0 ? 'Valor Total (Serviços + Produtos R$)' : 'Valor Total (R$)'}
+              </span>
               <input
                 type="text"
                 required
@@ -782,6 +1043,12 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                 placeholder="0,00"
                 className="w-full text-sm font-bold text-[#0F0F12] bg-transparent focus:outline-none mt-0.5 tabular-nums"
               />
+              {productsTotal > 0 && (
+                <p className="text-[11px] text-[#4A4A56] mt-1 tabular-nums">
+                  Serviços: {formatMoney(estimatedServicesBase)} · Produtos:{' '}
+                  {formatMoney(productsTotal)}
+                </p>
+              )}
             </div>
           </div>
 
@@ -824,15 +1091,17 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                               : prof.commissionPercent.toFixed(1)
                           );
                         }}
-                        className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
                           isSelected
                             ? 'bg-[#0F0F12] text-white border-[#0F0F12]'
                             : 'bg-white text-[#26262E] border-[#D6D6DC] hover:bg-gray-50'
                         }`}
                       >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: prof.colorHex || '#FF6B00' }}
+                        <StaffAvatar
+                          name={prof.name}
+                          photoBase64={prof.photoBase64}
+                          colorHex={prof.colorHex}
+                          size="xs"
                         />
                         <span>{prof.name}</span>
                       </button>
@@ -846,40 +1115,51 @@ export const AppointmentModal: React.FC<AppointmentModalProps> = ({
                         onClick={() => {
                           setSelectedProfessionalId(editingAppointment.professionalId || '');
                         }}
-                        className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
                           selectedProfessionalId === editingAppointment.professionalId
                             ? 'bg-[#0F0F12] text-white border-[#0F0F12]'
                             : 'bg-white text-[#26262E] border-[#D6D6DC]'
                         }`}
                       >
-                        <span className="w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0" />
+                        <StaffAvatar
+                          name={editingAppointment.professionalNameSnapshot || 'P'}
+                          colorHex="#64748B"
+                          size="xs"
+                        />
                         <span>{editingAppointment.professionalNameSnapshot || 'Profissional anterior'}</span>
                       </button>
                     )}
                 </div>
 
                 {selectedProfessionalId && (
-                  <div className="flex items-center justify-between gap-3 pt-1">
-                    <div className="flex items-center gap-2">
-                      <label className="text-xs font-semibold text-[#26262E]">Comissão (%):</label>
-                      <input
-                        type="text"
-                        value={commissionText}
-                        onChange={(e) =>
-                          setCommissionText(e.target.value.replace(/[^0-9.,]/g, '').slice(0, 5))
-                        }
-                        placeholder="0"
-                        className="w-20 bg-white border border-[#D6D6DC] rounded-xl px-2.5 py-1.5 text-xs font-bold text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A] tabular-nums"
-                      />
+                  <div className="space-y-1 pt-1">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs font-semibold text-[#26262E]">Comissão (%):</label>
+                        <input
+                          type="text"
+                          value={commissionText}
+                          onChange={(e) =>
+                            setCommissionText(e.target.value.replace(/[^0-9.,]/g, '').slice(0, 5))
+                          }
+                          placeholder="0"
+                          className="w-20 bg-white border border-[#D6D6DC] rounded-xl px-2.5 py-1.5 text-xs font-bold text-[#0F0F12] focus:outline-none focus:border-[#FF7A1A] tabular-nums"
+                        />
+                      </div>
+                      <span className="text-xs font-bold text-[#D95500] tabular-nums">
+                        Comissão estimada:{' '}
+                        {formatMoney(
+                          (estimatedServicesBase *
+                            Math.min(100, Math.max(0, parseFloat(commissionText.replace(',', '.')) || 0))) /
+                            100
+                        )}
+                      </span>
                     </div>
-                    <span className="text-xs font-bold text-[#D95500] tabular-nums">
-                      Comissão estimada:{' '}
-                      {formatMoney(
-                        ((parseFloat(value.replace(/\./g, '').replace(',', '.')) || 0) *
-                          Math.min(100, Math.max(0, parseFloat(commissionText.replace(',', '.')) || 0))) /
-                          100
-                      )}
-                    </span>
+                    {productsTotal > 0 && (
+                      <p className="text-[11px] text-[#4A4A56]">
+                        Comissão calculada apenas sobre os serviços ({formatMoney(estimatedServicesBase)}).
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

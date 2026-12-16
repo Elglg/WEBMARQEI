@@ -12,6 +12,7 @@ import {
   Ban
 } from 'lucide-react';
 import { Appointment, BlockedTime, Client, Professional } from '../types/marqei';
+import { StaffAvatar } from './StaffAvatar';
 import {
   addDaysToIsoDate,
   formatDateFullPt,
@@ -20,6 +21,7 @@ import {
   isFinalizedAppointment,
   normalizePhoneForWhatsApp,
   parseTimeMinutes,
+  resolveAppointmentProductsTotal,
   resolveClientName
 } from '../utils/marqeiUtils';
 
@@ -293,15 +295,17 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
                 key={prof.id}
                 type="button"
                 onClick={() => onSelectProfessional(isSelected ? null : prof.id)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border inline-flex items-center gap-1.5 transition cursor-pointer ${
                   isSelected
                     ? 'bg-[#0F0F12] text-white border-[#0F0F12]'
                     : 'bg-white text-[#26262E] border-[#D6D6DC] hover:bg-gray-50'
                 }`}
               >
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: prof.colorHex || '#FF6B00' }}
+                <StaffAvatar
+                  name={prof.name}
+                  photoBase64={prof.photoBase64}
+                  colorHex={prof.colorHex}
+                  size="xs"
                 />
                 <span>{prof.name}</span>
               </button>
@@ -456,9 +460,12 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {hasBusinessAccess && assignedProfName && (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/80"
-                        style={{ backgroundColor: assignedProf?.colorHex || '#FFFFFF' }}
+                      <StaffAvatar
+                        name={assignedProfName}
+                        photoBase64={assignedProf?.photoBase64}
+                        colorHex={assignedProf?.colorHex || '#FFFFFF'}
+                        size="xs"
+                        ringColor="rgba(255,255,255,0.9)"
                       />
                     )}
                     <p className="font-bold text-white text-xs sm:text-sm leading-snug truncate">
@@ -467,7 +474,8 @@ export const MobileAgendaView: React.FC<MobileAgendaViewProps> = ({
                   </div>
 
                   <p className="text-[11px] sm:text-xs text-white/95 font-medium leading-snug truncate tabular-nums mt-0.5">
-                    {app.time} ({durationMin} min) · {formatMoney(app.value)} · {statusLabel}
+                    {app.time} ({durationMin} min) · {formatMoney(app.value)}
+                    {resolveAppointmentProductsTotal(app) > 0 ? ' (+ prod.)' : ''} · {statusLabel}
                   </p>
 
                   {!isCompact && hasBusinessAccess && assignedProfName && !selectedProfessionalId && (

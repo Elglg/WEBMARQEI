@@ -1,5 +1,6 @@
 import {
   Appointment,
+  AppointmentProductEntry,
   AppointmentServiceEntry,
   BlockedTime,
   Client,
@@ -48,6 +49,9 @@ export const IMAGE_LIMITS = {
   THUMBNAIL_MAX_BYTES: 34_000,
   SERVICE_PHOTO_MAX_WIDTH: 640,
   SERVICE_PHOTO_MAX_HEIGHT: 480,
+  PRODUCT_PHOTO_MAX_WIDTH: 640,
+  PRODUCT_PHOTO_MAX_HEIGHT: 480,
+  STAFF_PHOTO_SIZE: 320,
   MAX_GALLERY_PHOTOS: 4
 } as const;
 
@@ -191,10 +195,79 @@ export function resolveAppointmentServices(appointment: Appointment): Appointmen
     {
       serviceId: '',
       name,
-      price: Number(appointment.value) || 0,
+      price: getAppointmentServicesOnlyValue(appointment),
       durationMinutes: Math.max(5, Number(appointment.duration) || 30)
     }
   ];
+}
+
+export function decodeAppointmentProducts(productsJson?: string | null): AppointmentProductEntry[] {
+  if (!productsJson || !productsJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(productsJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.name === 'string' && item.name.trim().length > 0)
+      .map((item) => ({
+        productId: String(item.productId || item.id || ''),
+        name: String(item.name).trim(),
+        unitPrice: Math.max(0, Number(item.unitPrice ?? item.price ?? 0) || 0),
+        qty: Math.max(1, Math.round(Number(item.qty ?? 1) || 1))
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function encodeAppointmentProducts(entries: AppointmentProductEntry[]): string {
+  const cleaned = entries
+    .filter((e) => e.name.trim().length > 0 && Number(e.qty) > 0)
+    .map((e) => ({
+      productId: String(e.productId || ''),
+      name: e.name.trim(),
+      unitPrice: Math.max(0, Number(e.unitPrice) || 0),
+      qty: Math.max(1, Math.round(Number(e.qty) || 1))
+    }));
+  if (cleaned.length === 0) return '';
+  try {
+    return JSON.stringify(cleaned);
+  } catch {
+    return '';
+  }
+}
+
+export function resolveAppointmentProductsTotal(
+  appointment: Pick<Appointment, 'productsJson' | 'productsTotal'> & {
+    products?: AppointmentProductEntry[];
+  }
+): number {
+  const list =
+    Array.isArray(appointment.products) && appointment.products.length > 0
+      ? appointment.products
+      : decodeAppointmentProducts(appointment.productsJson);
+  if (list.length > 0) {
+    return list.reduce(
+      (sum, item) => sum + Math.max(0, Number(item.unitPrice) || 0) * Math.max(1, Number(item.qty) || 1),
+      0
+    );
+  }
+  const rawTotal = Number(appointment.productsTotal);
+  return Number.isFinite(rawTotal) ? Math.max(0, rawTotal) : 0;
+}
+
+export function getAppointmentServicesOnlyValue(
+  appointment: Pick<Appointment, 'value' | 'productsJson' | 'productsTotal'>
+): number {
+  const total = Number.isFinite(appointment.value) ? Math.max(0, appointment.value) : 0;
+  const productsPart = resolveAppointmentProductsTotal(appointment);
+  return Math.max(0, total - productsPart);
+}
+
+export function joinAppointmentProductLabels(entries: AppointmentProductEntry[]): string {
+  return entries
+    .filter((e) => e.name.trim().length > 0 && Number(e.qty) > 0)
+    .map((e) => `${Math.max(1, Math.round(Number(e.qty) || 1))}x ${e.name.trim()}`)
+    .join(', ');
 }
 
 export function calculateLastVisitDate(
@@ -788,6 +861,7 @@ export function computeFutureBusySlots(
   const seenReqs = new Set<string>();
   for (const req of pendingRequests) {
     if (!req?.id || seenReqs.has(req.id) || req.status !== 'pendente') continue;
+    if (req.requestType === 'product_order') continue;
     seenReqs.add(req.id);
     const linkedApptId = (req.appointmentId || '').trim();
     if (linkedApptId && knownAppointmentIds.has(linkedApptId)) {
@@ -874,6 +948,16 @@ export function fitPublicBookingPayloadToBudget<T extends Record<string, any>>(
     if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
   }
 
+  if (Array.isArray(payload.products)) {
+    (payload as Record<string, any>).products = payload.products.map((prod: any) => {
+      if (!prod || typeof prod !== 'object') return prod;
+      const copy = { ...prod };
+      delete copy.photoDataUrl;
+      return copy;
+    });
+    if (estimateUtf8Bytes(payload) <= maxBytes) return payload;
+  }
+
   if (Array.isArray(payload.galleryPhotos)) {
     const gallery = [...payload.galleryPhotos];
     while (gallery.length > 0 && estimateUtf8Bytes({ ...payload, galleryPhotos: gallery }) > maxBytes) {
@@ -899,11 +983,26 @@ export function buildApprovalWhatsAppUrl(
 ): string | null {
   const waDigits = normalizePhoneForWhatsApp(request.clientPhone);
   if (waDigits.length < 10) return null;
+
+  const products = request.products || [];
+  const productLabels = joinAppointmentProductLabels(products);
+
+  if (request.requestType === 'product_order') {
+    const total = resolveAppointmentProductsTotal({
+      products,
+      productsTotal: request.productsTotal
+    });
+    const itemsLine = productLabels ? `\n• Itens: ${productLabels}` : '';
+    const msg = `Olá, ${request.clientName}! 😊 Seu pedido de produtos em ${businessName} foi *confirmado*!${itemsLine}\n• Total: ${formatMoney(total)}\n\nJá está separado para retirada no local!`;
+    return `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
+  }
+
   const displayDate = formatIsoDateShort(request.date);
   const profLine = request.professionalName?.trim()
     ? `\n• Profissional: ${request.professionalName.trim()}`
     : '';
-  const msg = `Olá, ${request.clientName}! 😊 Seu agendamento em ${businessName} foi *confirmado*!\n\n• Serviço: ${request.serviceName}${profLine}\n• Data: ${displayDate} às ${request.time}\n\nTe esperamos!`;
+  const prodLine = productLabels ? `\n• Produtos: ${productLabels}` : '';
+  const msg = `Olá, ${request.clientName}! 😊 Seu agendamento em ${businessName} foi *confirmado*!\n\n• Serviço: ${request.serviceName}${prodLine}${profLine}\n• Data: ${displayDate} às ${request.time}\n\nTe esperamos!`;
   return `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
 }
 
@@ -914,8 +1013,13 @@ export function buildRejectionWhatsAppUrl(
 ): string | null {
   const waDigits = normalizePhoneForWhatsApp(request.clientPhone);
   if (waDigits.length < 10) return null;
-  const displayDate = formatIsoDateShort(request.date);
   const reasonPart = reason?.trim() ? `\nMotivo: ${reason.trim()}` : '';
+  if (request.requestType === 'product_order') {
+    const productLabels = joinAppointmentProductLabels(request.products || []) || 'produtos';
+    const msg = `Olá, ${request.clientName}! Sobre seu pedido em ${businessName} (${productLabels}), no momento não conseguimos confirmar.${reasonPart}\n\nPosso te ajudar com outro item?`;
+    return `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
+  }
+  const displayDate = formatIsoDateShort(request.date);
   const msg = `Olá, ${request.clientName}! Sobre sua solicitação em ${businessName} para ${request.serviceName} (${displayDate} às ${request.time}), infelizmente esse horário não está disponível.${reasonPart}\n\nPodemos escolher outro horário?`;
   return `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
 }
@@ -937,7 +1041,8 @@ export function calculateCommissionAmount(
   appointment: Appointment,
   professional?: Professional | null
 ): number {
-  const gross = Number.isFinite(appointment.value) ? Math.max(0, appointment.value) : 0;
+  const servicesGross = getAppointmentServicesOnlyValue(appointment);
+  const gross = Number.isFinite(servicesGross) ? Math.max(0, servicesGross) : 0;
   const pct = effectiveCommissionPercent(appointment, professional);
   return (gross * pct) / 100;
 }
@@ -1556,4 +1661,80 @@ export async function cropImageSrcTo4x3Base64(
   });
 }
 
+export async function cropImageSrcToSquareBase64(
+  imageSrc: string,
+  options: {
+    zoom?: number;
+    panNormX?: number;
+    panNormY?: number;
+    targetSize?: number;
+    maxEncodedBytes?: number;
+  } = {}
+): Promise<string> {
+  const zoom = Math.min(4, Math.max(1, options.zoom ?? 1));
+  const panNormX = Math.min(1, Math.max(-1, options.panNormX ?? 0));
+  const panNormY = Math.min(1, Math.max(-1, options.panNormY ?? 0));
+  const initialSize = options.targetSize ?? IMAGE_LIMITS.STAFF_PHOTO_SIZE;
+  const maxEncodedBytes = options.maxEncodedBytes ?? IMAGE_LIMITS.THUMBNAIL_MAX_BYTES;
+
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const srcW = Math.max(1, img.naturalWidth || img.width);
+        const srcH = Math.max(1, img.naturalHeight || img.height);
+        const cropSide = Math.min(srcW, srcH) / zoom;
+        const availX = Math.max(0, srcW - cropSide);
+        const availY = Math.max(0, srcH - cropSide);
+        const left = (availX / 2) * (1 - panNormX);
+        const top = (availY / 2) * (1 - panNormY);
+
+        const sx = Math.max(0, Math.min(srcW - 1, Math.round(left)));
+        const sy = Math.max(0, Math.min(srcH - 1, Math.round(top)));
+        const sw = Math.max(1, Math.min(srcW - sx, Math.round(cropSide)));
+        const sh = Math.max(1, Math.min(srcH - sy, Math.round(cropSide)));
+
+        const qualitySteps = [0.86, 0.76, 0.66, 0.56, 0.45, 0.36];
+        let curSize = initialSize;
+        let resultBase64 = '';
+
+        for (let dimTry = 0; dimTry < 3; dimTry++) {
+          const canvas = document.createElement('canvas');
+          canvas.width = curSize;
+          canvas.height = curSize;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            throw new Error('Falha ao processar imagem no navegador.');
+          }
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, curSize, curSize);
+          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, curSize, curSize);
+
+          for (const q of qualitySteps) {
+            const dataUrl = canvas.toDataURL('image/jpeg', q);
+            const commaIdx = dataUrl.indexOf(',');
+            const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+            resultBase64 = rawBase64;
+            if (rawBase64.length <= maxEncodedBytes) {
+              resolve(rawBase64);
+              return;
+            }
+          }
+          curSize = Math.max(192, Math.round(curSize * 0.8));
+        }
+
+        if (resultBase64.length > maxEncodedBytes) {
+          throw new Error('Imagem muito pesada mesmo após recorte circular. Escolha outra foto.');
+        }
+        resolve(resultBase64);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      reject(new Error('Não foi possível processar o recorte da foto.'));
+    };
+    img.src = imageSrc;
+  });
+}
 

@@ -8,18 +8,23 @@ import {
   CreditCard,
   Send,
   Check,
-  RotateCcw
+  RotateCcw,
+  ShoppingBag
 } from 'lucide-react';
 import { Appointment, Client, PaymentMethod, Product, Professional } from '../types/marqei';
+import { StaffAvatar } from './StaffAvatar';
 import {
   calculateClientProfileStats,
   calculateCommissionAmount,
+  decodeAppointmentProducts,
   effectiveCommissionPercent,
   formatClientMetaDate,
   formatDateDisplay,
   formatMoney,
+  getAppointmentServicesOnlyValue,
   isFinalizedAppointment,
   normalizePhoneForWhatsApp,
+  resolveAppointmentProductsTotal,
   resolveAppointmentServices,
   resolveClientName,
   resolveClientSinceDate
@@ -305,6 +310,9 @@ export const AppointmentDetailModal: React.FC<AppointmentDetailModalProps> = ({
             const finalized = isFinalizedAppointment(apptItem);
             const paidFull = apptItem.paymentStatus === 'pago';
             const serviceBreakdown = resolveAppointmentServices(apptItem);
+            const attachedProducts = decodeAppointmentProducts(apptItem.productsJson);
+            const itemProductsTotal = resolveAppointmentProductsTotal(apptItem);
+            const itemServicesOnly = getAppointmentServicesOnlyValue(apptItem);
             const itemDue = Math.max(0, (apptItem.value || 0) - (apptItem.paidValue || 0));
 
             return (
@@ -352,13 +360,15 @@ export const AppointmentDetailModal: React.FC<AppointmentDetailModalProps> = ({
                       return (
                         <div className="flex items-center flex-wrap gap-2 text-xs pt-0.5">
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F0F12]">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: prof?.colorHex || '#64748B' }}
+                            <StaffAvatar
+                              name={profName}
+                              photoBase64={prof?.photoBase64}
+                              colorHex={prof?.colorHex || '#64748B'}
+                              size="sm"
                             />
                             <span>{profName}</span>
                           </span>
-                          {(pct > 0 || apptItem.value > 0) && (
+                          {(pct > 0 || itemServicesOnly > 0) && (
                             <span className="text-[#D95500] font-semibold tabular-nums">
                               Comissão {pct.toFixed(0)}% ({formatMoney(commVal)})
                             </span>
@@ -380,10 +390,40 @@ export const AppointmentDetailModal: React.FC<AppointmentDetailModalProps> = ({
                     </div>
                   )}
 
+                  {attachedProducts.length > 0 && (
+                    <div className="bg-[#E5F7EC]/60 border border-[#0F7838]/20 rounded-xl p-2.5 space-y-1">
+                      <p className="text-[11px] font-bold text-[#094820] inline-flex items-center gap-1">
+                        <ShoppingBag className="w-3 h-3" />
+                        <span>Produtos vinculados</span>
+                      </p>
+                      {attachedProducts.map((prod, idx) => (
+                        <div
+                          key={`${prod.productId || prod.name}-${idx}`}
+                          className="flex items-center justify-between text-[11px] text-[#0F0F12]"
+                        >
+                          <span>
+                            {prod.qty}× {prod.name}
+                          </span>
+                          <span className="font-semibold tabular-nums">
+                            {formatMoney((prod.unitPrice || 0) * Math.max(1, prod.qty || 1))}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between pt-1">
-                    <p className="text-sm font-bold text-[#0F0F12] tabular-nums">
-                      {formatMoney(apptItem.value)}
-                    </p>
+                    <div>
+                      <p className="text-sm font-bold text-[#0F0F12] tabular-nums">
+                        {formatMoney(apptItem.value)}
+                      </p>
+                      {itemProductsTotal > 0 && (
+                        <p className="text-[11px] text-[#4A4A56] tabular-nums">
+                          Serviços: {formatMoney(itemServicesOnly)} · Produtos:{' '}
+                          {formatMoney(itemProductsTotal)}
+                        </p>
+                      )}
+                    </div>
                     {apptItem.paidValue > 0 && itemDue > 0.009 && (
                       <p className="text-xs font-semibold text-[#D95500] tabular-nums">
                         Pago: {formatMoney(apptItem.paidValue)} · Falta: {formatMoney(itemDue)}
@@ -520,7 +560,11 @@ export const AppointmentDetailModal: React.FC<AppointmentDetailModalProps> = ({
         {/* Totais e Checkout */}
         <div className="mt-5 pt-4 border-t border-gray-100 space-y-2">
           <div className="flex items-center justify-between text-xs text-[#26262E]">
-            <span>Total dos serviços</span>
+            <span>
+              {sameDayAppointments.some((a) => resolveAppointmentProductsTotal(a) > 0)
+                ? 'Total do atendimento (serviços + produtos)'
+                : 'Total dos serviços'}
+            </span>
             <span className="font-bold tabular-nums">{formatMoney(totalDay)}</span>
           </div>
 

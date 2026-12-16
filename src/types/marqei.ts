@@ -24,6 +24,13 @@ export interface AppointmentServiceEntry {
   durationMinutes: number;
 }
 
+export interface AppointmentProductEntry {
+  productId: string;
+  name: string;
+  unitPrice: number;
+  qty: number;
+}
+
 export interface Appointment {
   id: string;
   clientId: string;
@@ -32,6 +39,9 @@ export interface Appointment {
   clientPhone?: string;
   service: string;
   servicesJson?: string;
+  productsJson?: string;
+  productsTotal?: number;
+  stockDeducted?: boolean;
   date: string; // "YYYY-MM-DD"
   time: string; // "HH:mm"
   duration: number; // minutos
@@ -93,7 +103,7 @@ export interface Transaction {
   value: number;
   date: string; // "YYYY-MM-DD"
   clientId?: string | null;
-  paymentMethod?: PaymentMethod | null;
+  paymentMethod?: PaymentMethod | 'Online / Retirada' | null;
   appointmentId?: string | null;
   auto?: boolean;
   createdAt?: number;
@@ -112,6 +122,12 @@ export interface Product {
   minQty: number;
   cost: number;
   price: number;
+  forSale?: boolean;
+  category?: string;
+  description?: string;
+  showInBooking?: boolean;
+  photoBase64?: string;
+  updatedAt?: number;
   ownerUid?: string;
 }
 
@@ -157,6 +173,8 @@ export interface StaffWorkspaceLink {
 
 export type OnlineBookingStatus = 'pendente' | 'aprovado' | 'recusado';
 
+export type OnlineBookingRequestType = 'service_booking' | 'product_order';
+
 export interface OnlineBookingRequest {
   id: string;
   slug: string;
@@ -172,6 +190,10 @@ export interface OnlineBookingRequest {
   notes: string;
   status: OnlineBookingStatus;
   autoConfirmed?: boolean;
+  requestType?: OnlineBookingRequestType;
+  products?: AppointmentProductEntry[];
+  productsTotal?: number;
+  stockDeducted?: boolean;
   appointmentId?: string | null;
   clientId?: string | null;
   rejectionReason?: string | null;
@@ -198,6 +220,16 @@ export interface PublicBookingService {
   category?: string;
   photoDataUrl?: string;
   imageDataUrl?: string;
+}
+
+export interface PublicBookingProduct {
+  id: string;
+  name: string;
+  price: number;
+  qty: number;
+  description?: string;
+  category?: string;
+  photoDataUrl?: string;
 }
 
 export interface PublicBookingProfessional {
@@ -228,6 +260,7 @@ export interface PublicBookingProfile {
   minAdvanceHours: number;
   maxDaysAhead: number;
   services: PublicBookingService[];
+  products?: PublicBookingProduct[];
   busySlots: PublicBusySlot[];
   professionals: PublicBookingProfessional[];
   primaryColorHex?: string;

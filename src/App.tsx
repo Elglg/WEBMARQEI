@@ -71,8 +71,11 @@ import {
   addDaysToIsoDate,
   buildBookingUrl,
   checkAppointmentConflict,
+  decodeAppointmentProducts,
+  encodeAppointmentProducts,
   encodeAppointmentServices,
   formatIsoDateShort,
+  formatMoney,
   formatWorkingDays,
   getRemainingTrialDays,
   getTodayIsoDate,
@@ -82,7 +85,9 @@ import {
   isSubscriptionActive,
   isTrialActive,
   isValidSlug,
+  joinAppointmentProductLabels,
   normalizePhoneForWhatsApp,
+  resolveAppointmentProductsTotal,
   resolveClientName
 } from './utils/marqeiUtils';
 import { resolvePublicBookingSlugFromLocation } from './utils/publicBookingUtils';
@@ -212,6 +217,7 @@ export default function App() {
         appointmentId?: string | null;
         clientId?: string | null;
         rejectionReason?: string | null;
+        stockDeducted?: boolean;
         updatedAt: number;
       }
     >
@@ -225,6 +231,7 @@ export default function App() {
         appointmentId?: string | null;
         clientId?: string | null;
         rejectionReason?: string | null;
+        stockDeducted?: boolean;
       }
     >
   >(new Map());
@@ -469,7 +476,8 @@ export default function App() {
                   status: decided.status,
                   appointmentId: decided.appointmentId,
                   clientId: decided.clientId,
-                  rejectionReason: decided.rejectionReason
+                  rejectionReason: decided.rejectionReason,
+                  stockDeducted: decided.stockDeducted
                 }
               ).catch(() => {});
             } else {
@@ -478,7 +486,8 @@ export default function App() {
                 status: decided.status,
                 appointmentId: decided.appointmentId,
                 clientId: decided.clientId,
-                rejectionReason: decided.rejectionReason
+                rejectionReason: decided.rejectionReason,
+                stockDeducted: decided.stockDeducted
               });
             }
             return {
@@ -530,17 +539,23 @@ export default function App() {
             }
           }
 
+          const describeRequest = (targetReq: OnlineBookingRequest) =>
+            targetReq.requestType === 'product_order'
+              ? `${targetReq.clientName} • Pedido de produtos (${formatMoney(
+                  targetReq.productsTotal || targetReq.servicePrice
+                )})`
+              : `${targetReq.clientName} • ${formatIsoDateShort(targetReq.date)} às ${
+                  targetReq.time
+                }`;
+
           if ((isNew || becameAutoApproved) && isAutoConfirmedReq) {
             const notifyKey = `${req.id}:auto_aprovado`;
             if (notifyAllowed && !notifiedBookingKeysRef.current.has(notifyKey)) {
               notifiedBookingKeysRef.current.add(notifyKey);
-              notifyBookingEvent(
-                'Novo agendamento confirmado na agenda',
-                `${req.clientName} • ${formatIsoDateShort(req.date)} às ${req.time}`
-              );
+              notifyBookingEvent('Novo agendamento confirmado na agenda', describeRequest(req));
             }
           } else if (isNew && req.status === 'pendente') {
-            if (liveSettings.autoConfirmOnlineBooking) {
+            if (liveSettings.autoConfirmOnlineBooking && req.requestType !== 'product_order') {
               if (!pendingConfirmTimersRef.current.has(req.id)) {
                 const reqId = req.id;
                 const timer = setTimeout(() => {
@@ -562,7 +577,7 @@ export default function App() {
                     notifiedBookingKeysRef.current.add(notifyKey);
                     notifyBookingEvent(
                       'Solicitação online pendente',
-                      `${currentReq.clientName} • ${formatIsoDateShort(currentReq.date)} às ${currentReq.time}`
+                      describeRequest(currentReq)
                     );
                   }
                 }, 4500);
@@ -573,8 +588,10 @@ export default function App() {
               if (!notifiedBookingKeysRef.current.has(notifyKey)) {
                 notifiedBookingKeysRef.current.add(notifyKey);
                 notifyBookingEvent(
-                  'Nova solicitação online',
-                  `${req.clientName} • ${formatIsoDateShort(req.date)} às ${req.time}`
+                  req.requestType === 'product_order'
+                    ? 'Novo pedido de produtos online'
+                    : 'Nova solicitação online',
+                  describeRequest(req)
                 );
               }
             }
@@ -621,7 +638,8 @@ export default function App() {
                 status: dec.status,
                 appointmentId: dec.appointmentId,
                 clientId: dec.clientId,
-                rejectionReason: dec.rejectionReason
+                rejectionReason: dec.rejectionReason,
+                stockDeducted: dec.stockDeducted
               }
             );
           } catch {
@@ -636,7 +654,8 @@ export default function App() {
             appointments,
             blockedTimes,
             professionals,
-            onlineBookingRequests
+            onlineBookingRequests,
+            { products }
           );
         }
       })();
@@ -676,7 +695,8 @@ export default function App() {
         appointments,
         blockedTimes,
         professionals,
-        onlineBookingRequests
+        onlineBookingRequests,
+        { products }
       );
     }, 150);
     return () => clearTimeout(timer);
@@ -695,7 +715,8 @@ export default function App() {
     appointments,
     blockedTimes,
     professionals,
-    onlineBookingRequests
+    onlineBookingRequests,
+    products
   ]);
 
   // ==================== MODO EQUIPE (STAFF MODE) LISTENERS ====================
@@ -1024,6 +1045,52 @@ export default function App() {
     setCurrentRole((prev) => (prev === 'dono' ? 'profissional' : 'dono'));
   };
 
+  // Helper central de ajuste de estoque por delta (+N = baixar, -N = devolver)
+  const applyProductStockDeltas = async (
+    targetUid: string,
+    deductDeltas: Map<string, number>,
+    strictCheck = true
+  ): Promise<Product[]> => {
+    if (deductDeltas.size === 0) return products;
+
+    if (strictCheck) {
+      for (const [productId, delta] of deductDeltas.entries()) {
+        if (delta <= 0) continue;
+        const catalogProd = products.find((p) => p.id === productId);
+        if (!catalogProd) {
+          throw new Error('Um dos produtos selecionados não está mais cadastrado no estoque.');
+        }
+        if (catalogProd.qty < delta) {
+          throw new Error(
+            `Estoque insuficiente para ${catalogProd.name}. Disponível: ${catalogProd.qty} un.`
+          );
+        }
+      }
+    }
+
+    const now = Date.now();
+    const changedProducts: Product[] = [];
+    const nextProducts = products.map((prod) => {
+      const delta = deductDeltas.get(prod.id) || 0;
+      if (delta === 0) return prod;
+      const updated: Product = {
+        ...prod,
+        qty: Math.max(0, prod.qty - delta),
+        updatedAt: Math.max(now, (prod.updatedAt || 0) + 1)
+      };
+      changedProducts.push(updated);
+      return updated;
+    });
+
+    if (changedProducts.length > 0) {
+      setProducts(nextProducts);
+      for (const updated of changedProducts) {
+        await MarqeiService.saveProduct(targetUid, updated);
+      }
+    }
+    return nextProducts;
+  };
+
   // ==================== APPOINTMENTS HANDLERS ====================
   const handleSaveAppointment = async (data: {
     id?: string;
@@ -1032,6 +1099,9 @@ export default function App() {
     clientPhone?: string;
     service: string;
     servicesJson?: string;
+    productsJson?: string;
+    productsTotal?: number;
+    stockDeducted?: boolean;
     date: string;
     time: string;
     duration: number;
@@ -1051,8 +1121,36 @@ export default function App() {
     const resolvedName = resolveClientName(client, data.clientName, undefined);
     const resolvedPhone = data.clientPhone || client?.phone || '';
 
+    const desiredProducts = decodeAppointmentProducts(data.productsJson);
+    const normalizedProductsJson = encodeAppointmentProducts(desiredProducts);
+    const normalizedProductsTotal = resolveAppointmentProductsTotal({
+      productsJson: normalizedProductsJson,
+      productsTotal: data.productsTotal
+    });
+
     if (data.id) {
       const existing = appointments.find((a) => a.id === data.id);
+      const deltas = new Map<string, number>();
+
+      if (existing?.stockDeducted && existing.status !== 'cancelado') {
+        for (const oldItem of decodeAppointmentProducts(existing.productsJson)) {
+          if (oldItem.productId) {
+            deltas.set(oldItem.productId, (deltas.get(oldItem.productId) || 0) - oldItem.qty);
+          }
+        }
+      }
+      if (data.status !== 'cancelado') {
+        for (const newItem of desiredProducts) {
+          if (newItem.productId) {
+            deltas.set(newItem.productId, (deltas.get(newItem.productId) || 0) + newItem.qty);
+          }
+        }
+      }
+
+      if (deltas.size > 0) {
+        await applyProductStockDeltas(targetUid, deltas, true);
+      }
+
       const updated = await MarqeiService.saveAppointment(targetUid, {
         ...existing,
         id: data.id,
@@ -1062,6 +1160,9 @@ export default function App() {
         clientPhone: resolvedPhone,
         service: data.service,
         servicesJson: data.servicesJson || '',
+        productsJson: normalizedProductsJson,
+        productsTotal: normalizedProductsTotal,
+        stockDeducted: Boolean(desiredProducts.length > 0 && data.status !== 'cancelado'),
         date: data.date,
         time: data.time,
         duration: data.duration,
@@ -1082,6 +1183,20 @@ export default function App() {
 
     const totalSessions = data.repeat ? Math.max(2, Math.min(24, data.repeatCount || 4)) : 1;
     const freqDays = Math.max(1, data.repeatFreqDays || 7);
+
+    if (desiredProducts.length > 0) {
+      const creationDeltas = new Map<string, number>();
+      for (const item of desiredProducts) {
+        if (item.productId) {
+          creationDeltas.set(
+            item.productId,
+            (creationDeltas.get(item.productId) || 0) + item.qty * totalSessions
+          );
+        }
+      }
+      await applyProductStockDeltas(targetUid, creationDeltas, true);
+    }
+
     let parentId = '';
 
     for (let i = 0; i < totalSessions; i++) {
@@ -1093,6 +1208,9 @@ export default function App() {
         clientPhone: resolvedPhone,
         service: data.service,
         servicesJson: data.servicesJson || '',
+        productsJson: normalizedProductsJson,
+        productsTotal: normalizedProductsTotal,
+        stockDeducted: desiredProducts.length > 0,
         date: sessionDate,
         time: data.time,
         duration: data.duration,
@@ -1142,7 +1260,23 @@ export default function App() {
   const handleCancelAppointment = async (appointmentId: string) => {
     if (!currentUid) return;
     const targetUid = currentUid;
-    const updates: Partial<Appointment> = { status: 'cancelado' };
+    const existing = appointments.find((a) => a.id === appointmentId);
+    const shouldRestoreStock = Boolean(existing?.stockDeducted && existing.status !== 'cancelado');
+    if (shouldRestoreStock && existing) {
+      const restoreDeltas = new Map<string, number>();
+      for (const item of decodeAppointmentProducts(existing.productsJson)) {
+        if (item.productId) {
+          restoreDeltas.set(item.productId, (restoreDeltas.get(item.productId) || 0) - item.qty);
+        }
+      }
+      if (restoreDeltas.size > 0) {
+        await applyProductStockDeltas(targetUid, restoreDeltas, false);
+      }
+    }
+
+    const updates: Partial<Appointment> = shouldRestoreStock
+      ? { status: 'cancelado', stockDeducted: false }
+      : { status: 'cancelado' };
     setAppointments((prev) =>
       prev.map((a) => (a.id === appointmentId ? { ...a, ...updates, updatedAt: Date.now() } : a))
     );
@@ -1164,6 +1298,24 @@ export default function App() {
     const alreadyPaid = sameDayAppts.reduce((s, a) => s + (a.paidValue || 0), 0);
     const due = Math.max(0, total - alreadyPaid);
     if (due <= 0.009) return;
+
+    // Baixa estoque caso algum agendamento tenha produtos vinculados sem baixa prévia
+    const pendingStockDeduct = new Map<string, number>();
+    for (const item of sameDayAppts) {
+      if (!item.stockDeducted) {
+        for (const prodItem of decodeAppointmentProducts(item.productsJson)) {
+          if (prodItem.productId) {
+            pendingStockDeduct.set(
+              prodItem.productId,
+              (pendingStockDeduct.get(prodItem.productId) || 0) + prodItem.qty
+            );
+          }
+        }
+      }
+    }
+    if (pendingStockDeduct.size > 0) {
+      await applyProductStockDeltas(targetUid, pendingStockDeduct, false);
+    }
 
     const client = clients.find((c) => c.id === target.clientId);
     const clientSnapshot = resolveClientName(client, target.clientNameSnapshot, target.clientName);
@@ -1187,24 +1339,26 @@ export default function App() {
 
     const sameDayIds = new Set(sameDayAppts.map((item) => item.id));
     setAppointments((prev) =>
-      prev.map((item) =>
-        sameDayIds.has(item.id)
-          ? {
-              ...item,
-              paidValue: item.value,
-              paymentStatus: 'pago',
-              status: 'concluido',
-              paymentMethod,
-              transId: savedTx.id,
-              paidAt: paidNow,
-              clientNameSnapshot: clientSnapshot,
-              updatedAt: paidNow
-            }
-          : item
-      )
+      prev.map((item) => {
+        if (!sameDayIds.has(item.id)) return item;
+        const hasAttachedProducts = decodeAppointmentProducts(item.productsJson).length > 0;
+        return {
+          ...item,
+          paidValue: item.value,
+          paymentStatus: 'pago',
+          status: 'concluido',
+          paymentMethod,
+          transId: savedTx.id,
+          paidAt: paidNow,
+          clientNameSnapshot: clientSnapshot,
+          stockDeducted: hasAttachedProducts ? true : item.stockDeducted,
+          updatedAt: paidNow
+        };
+      })
     );
 
     for (const item of sameDayAppts) {
+      const hasAttachedProducts = decodeAppointmentProducts(item.productsJson).length > 0;
       await MarqeiService.updateAppointment(targetUid, item.id, {
         paidValue: item.value,
         paymentStatus: 'pago',
@@ -1212,7 +1366,8 @@ export default function App() {
         paymentMethod,
         transId: savedTx.id,
         paidAt: paidNow,
-        clientNameSnapshot: clientSnapshot
+        clientNameSnapshot: clientSnapshot,
+        ...(hasAttachedProducts && !item.stockDeducted ? { stockDeducted: true } : {})
       });
     }
   };
@@ -1398,9 +1553,61 @@ export default function App() {
     const targetUid = currentUid;
     const prod = products.find((p) => p.id === productId);
     if (!prod || quantity <= 0 || quantity > prod.qty) return;
-    const updated = { ...prod, qty: prod.qty - quantity };
+    const updated: Product = {
+      ...prod,
+      qty: prod.qty - quantity,
+      updatedAt: Math.max(Date.now(), (prod.updatedAt || 0) + 1)
+    };
     setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
     await MarqeiService.saveProduct(targetUid, updated);
+  };
+
+  const handleQuickProductSale = async (
+    items: Array<{ productId: string; qty: number }>,
+    paymentMethod: PaymentMethod,
+    clientId?: string | null
+  ) => {
+    if (!currentUid || items.length === 0) return;
+    const targetUid = currentUid;
+
+    const deductMap = new Map<string, number>();
+    let totalSaleValue = 0;
+    const labelParts: string[] = [];
+
+    for (const entry of items) {
+      if (entry.qty <= 0) continue;
+      const prod = products.find((p) => p.id === entry.productId);
+      if (!prod) {
+        throw new Error('Produto não encontrado no estoque.');
+      }
+      if (entry.qty > prod.qty) {
+        throw new Error(`Estoque insuficiente para ${prod.name}. Disponível: ${prod.qty} un.`);
+      }
+      deductMap.set(prod.id, (deductMap.get(prod.id) || 0) + entry.qty);
+      totalSaleValue += (prod.price || 0) * entry.qty;
+      labelParts.push(entry.qty > 1 ? `${entry.qty}x ${prod.name}` : prod.name);
+    }
+
+    if (deductMap.size === 0 || totalSaleValue <= 0) {
+      throw new Error('Selecione ao menos 1 produto com valor válido.');
+    }
+
+    await applyProductStockDeltas(targetUid, deductMap, true);
+
+    const linkedClient = clientId ? clients.find((c) => c.id === clientId) : undefined;
+    const savedTx = await MarqeiService.saveTransaction(targetUid, {
+      type: 'entrada',
+      desc: `Venda de produtos — ${labelParts.join(', ')}`,
+      value: totalSaleValue,
+      date: getTodayIsoDate(),
+      clientId: linkedClient?.id || null,
+      paymentMethod,
+      auto: true,
+      createdAt: Date.now(),
+      clientNameSnapshot: linkedClient?.name || ''
+    });
+
+    setTransactions((prev) => (prev.some((t) => t.id === savedTx.id) ? prev : [savedTx, ...prev]));
   };
 
   // ==================== BLOCKED TIMES HANDLERS ====================
@@ -1481,7 +1688,8 @@ export default function App() {
         appointments,
         blockedTimes,
         professionals,
-        onlineBookingRequests
+        onlineBookingRequests,
+        { products }
       );
       if (syncMode === 'legacy-minimal') {
         showInfoToast(
@@ -1856,7 +2064,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { throwOnError: true }
+        { throwOnError: true, products }
       );
     } else {
       syncMode = await MarqeiService.syncPublicBookingMirror(
@@ -1867,7 +2075,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { throwOnError: true }
+        { throwOnError: true, products }
       );
     }
 
@@ -1926,7 +2134,7 @@ export default function App() {
       blockedTimes,
       professionals,
       onlineBookingRequests,
-      { throwOnError: true }
+      { throwOnError: true, products }
     );
     setSettings(nextSettings);
     if (syncMode === 'legacy-minimal') {
@@ -1946,23 +2154,48 @@ export default function App() {
     if (req.status !== 'pendente') {
       return { ok: false, message: 'Esta solicitação já foi processada.' };
     }
-
-    const conflict = checkAppointmentConflict(
-      req.date,
-      req.time,
-      req.durationMinutes || 30,
-      appointments,
-      blockedTimes,
-      clients,
-      undefined,
-      req.professionalId
-    );
-    if (conflict) {
-      return { ok: false, message: `Conflito na agenda: ${conflict}` };
-    }
-
     if (!currentUid) return { ok: false, message: 'Usuário não autenticado.' };
     const targetUid = currentUid;
+
+    const isProductOrder = req.requestType === 'product_order';
+    const reqProducts = Array.isArray(req.products) ? req.products : [];
+
+    if (!isProductOrder) {
+      const conflict = checkAppointmentConflict(
+        req.date,
+        req.time,
+        req.durationMinutes || 30,
+        appointments,
+        blockedTimes,
+        clients,
+        undefined,
+        req.professionalId
+      );
+      if (conflict) {
+        return { ok: false, message: `Conflito na agenda: ${conflict}` };
+      }
+    } else if (reqProducts.length === 0) {
+      return { ok: false, message: 'Pedido sem produtos vinculados.' };
+    }
+
+    let nextProductsState = products;
+    const deductMap = new Map<string, number>();
+    for (const item of reqProducts) {
+      if (item.productId && item.qty > 0) {
+        deductMap.set(item.productId, (deductMap.get(item.productId) || 0) + item.qty);
+      }
+    }
+    if (deductMap.size > 0) {
+      try {
+        nextProductsState = await applyProductStockDeltas(targetUid, deductMap, true);
+      } catch (stockErr: any) {
+        return {
+          ok: false,
+          message: stockErr?.message || 'Estoque insuficiente para aprovar esta solicitação.'
+        };
+      }
+    }
+
     const reqDigits = normalizePhoneForWhatsApp(req.clientPhone);
     const reqNameLower = (req.clientName || '').trim().toLowerCase();
 
@@ -1977,11 +2210,113 @@ export default function App() {
         name: req.clientName.trim() || 'Cliente Online',
         phone: req.clientPhone.trim(),
         type: 'novo',
-        notes: 'Cadastrado via agendamento online'
+        notes: isProductOrder
+          ? 'Cadastrado via pedido de produto online'
+          : 'Cadastrado via agendamento online'
       });
       setClients((prev) =>
         prev.some((c) => c.id === matchedClient!.id) ? prev : [matchedClient!, ...prev]
       );
+    }
+
+    const now = Date.now();
+    const requestSlug = settings.bookingSlug || req.slug;
+
+    if (isProductOrder) {
+      const orderTxId = `order_${req.id}`;
+      const orderTotal =
+        Number(req.productsTotal) > 0
+          ? Number(req.productsTotal)
+          : reqProducts.reduce(
+              (sum, item) => sum + (Number(item.unitPrice) || 0) * Math.max(1, item.qty || 1),
+              0
+            ) || Number(req.servicePrice) || 0;
+      const orderDescLabels =
+        joinAppointmentProductLabels(reqProducts) || req.serviceName || 'Produtos';
+
+      const savedTx = await MarqeiService.saveTransaction(targetUid, {
+        id: orderTxId,
+        type: 'entrada',
+        desc: `Pedido online (${matchedClient.name}) — ${orderDescLabels}`,
+        value: orderTotal,
+        date: req.date || getTodayIsoDate(),
+        clientId: matchedClient.id,
+        paymentMethod: 'Online / Retirada',
+        appointmentId: orderTxId,
+        auto: true,
+        createdAt: now,
+        clientNameSnapshot: matchedClient.name
+      });
+
+      setTransactions((prev) =>
+        prev.some((t) => t.id === savedTx.id)
+          ? prev.map((t) => (t.id === savedTx.id ? savedTx : t))
+          : [savedTx, ...prev]
+      );
+
+      const nextRequests = onlineBookingRequests.map((item) =>
+        item.id === req.id
+          ? {
+              ...item,
+              status: 'aprovado' as const,
+              appointmentId: orderTxId,
+              clientId: matchedClient!.id,
+              stockDeducted: true,
+              updatedAt: now
+            }
+          : item
+      );
+
+      decidedRequestsRef.current.set(req.id, {
+        status: 'aprovado',
+        appointmentId: orderTxId,
+        clientId: matchedClient.id,
+        stockDeducted: true,
+        updatedAt: now
+      });
+
+      setOnlineBookingRequests(nextRequests);
+
+      if (!isSubscriptionLoaded) {
+        pendingRequestDecisionsRef.current.set(req.id, {
+          slug: requestSlug,
+          status: 'aprovado',
+          appointmentId: orderTxId,
+          clientId: matchedClient.id,
+          stockDeducted: true
+        });
+        pendingMirrorSyncRef.current = true;
+      } else if (businessAccess) {
+        try {
+          await MarqeiService.pushBookingRequestDecision(
+            targetUid,
+            requestSlug,
+            req.id,
+            {
+              status: 'aprovado',
+              appointmentId: orderTxId,
+              clientId: matchedClient.id,
+              stockDeducted: true
+            }
+          );
+        } finally {
+          await MarqeiService.syncPublicBookingMirror(
+            targetUid,
+            settings,
+            services,
+            appointments,
+            blockedTimes,
+            professionals,
+            nextRequests,
+            { products: nextProductsState }
+          );
+        }
+      }
+
+      return {
+        ok: true,
+        message: 'Pedido aprovado, estoque atualizado e receita lançada no financeiro!'
+      };
     }
 
     const matchedProf = req.professionalId
@@ -1996,6 +2331,16 @@ export default function App() {
         durationMinutes: Math.max(5, Number(req.durationMinutes) || 30)
       }
     ]);
+    const productsJson = encodeAppointmentProducts(reqProducts);
+    const productsTotal =
+      Number(req.productsTotal) > 0
+        ? Number(req.productsTotal)
+        : reqProducts.reduce(
+            (sum, item) => sum + (Number(item.unitPrice) || 0) * Math.max(1, item.qty || 1),
+            0
+          );
+    const totalApptValue = (Number(req.servicePrice) || 0) + productsTotal;
+    const hasAttachedProducts = reqProducts.length > 0;
 
     const savedAppt = await MarqeiService.saveAppointment(targetUid, {
       clientId: matchedClient.id,
@@ -2004,10 +2349,13 @@ export default function App() {
       clientPhone: matchedClient.phone || req.clientPhone,
       service: req.serviceName || 'Serviço',
       servicesJson,
+      productsJson,
+      productsTotal,
+      stockDeducted: hasAttachedProducts,
       date: req.date,
       time: req.time,
       duration: Math.max(5, Number(req.durationMinutes) || 30),
-      value: Number(req.servicePrice) || 0,
+      value: totalApptValue,
       status: 'agendado',
       paymentStatus: 'pendente',
       paidValue: 0,
@@ -2021,7 +2369,6 @@ export default function App() {
     const nextAppointments = appointments.some((a) => a.id === savedAppt.id)
       ? appointments
       : [savedAppt, ...appointments];
-    const now = Date.now();
     const nextRequests = onlineBookingRequests.map((item) =>
       item.id === req.id
         ? {
@@ -2029,6 +2376,7 @@ export default function App() {
             status: 'aprovado' as const,
             appointmentId: savedAppt.id,
             clientId: matchedClient!.id,
+            stockDeducted: hasAttachedProducts,
             updatedAt: now
           }
         : item
@@ -2038,19 +2386,20 @@ export default function App() {
       status: 'aprovado',
       appointmentId: savedAppt.id,
       clientId: matchedClient.id,
+      stockDeducted: hasAttachedProducts,
       updatedAt: now
     });
 
     setAppointments(nextAppointments);
     setOnlineBookingRequests(nextRequests);
 
-    const requestSlug = settings.bookingSlug || req.slug;
     if (!isSubscriptionLoaded) {
       pendingRequestDecisionsRef.current.set(req.id, {
         slug: requestSlug,
         status: 'aprovado',
         appointmentId: savedAppt.id,
-        clientId: matchedClient.id
+        clientId: matchedClient.id,
+        stockDeducted: hasAttachedProducts
       });
       pendingMirrorSyncRef.current = true;
     } else if (businessAccess) {
@@ -2062,7 +2411,8 @@ export default function App() {
           {
             status: 'aprovado',
             appointmentId: savedAppt.id,
-            clientId: matchedClient.id
+            clientId: matchedClient.id,
+            ...(hasAttachedProducts ? { stockDeducted: true } : {})
           }
         );
       } finally {
@@ -2073,12 +2423,18 @@ export default function App() {
           nextAppointments,
           blockedTimes,
           professionals,
-          nextRequests
+          nextRequests,
+          { products: nextProductsState }
         );
       }
     }
 
-    return { ok: true, message: 'Agendamento aprovado e adicionado na agenda!' };
+    return {
+      ok: true,
+      message: hasAttachedProducts
+        ? 'Agendamento aprovado com produtos e adicionado na agenda!'
+        : 'Agendamento aprovado e adicionado na agenda!'
+    };
   };
 
   const handleRejectBookingRequest = async (requestId: string, reason?: string) => {
@@ -2133,7 +2489,8 @@ export default function App() {
           appointments,
           blockedTimes,
           professionals,
-          nextRequests
+          nextRequests,
+          { products }
         );
       }
     }
@@ -2528,6 +2885,7 @@ export default function App() {
         }}
         clients={clients}
         services={services}
+        products={products}
         appointments={appointments}
         blockedTimes={blockedTimes}
         selectedDate={selectedDate}
@@ -2631,8 +2989,10 @@ export default function App() {
         isOpen={isInventoryOpen}
         onClose={() => setIsInventoryOpen(false)}
         products={products}
+        clients={clients}
         onSaveProduct={handleSaveProduct}
         onDeleteProduct={handleDeleteProduct}
+        onQuickProductSale={handleQuickProductSale}
       />
 
       <BlockTimeModal
@@ -2710,6 +3070,8 @@ export default function App() {
         appointments={appointments}
         blockedTimes={blockedTimes}
         clients={clients}
+        professionals={professionals}
+        products={products}
         onOpenLinkSettings={openBookingLinkSafely}
         onApproveRequest={handleApproveBookingRequest}
         onRejectRequest={handleRejectBookingRequest}
