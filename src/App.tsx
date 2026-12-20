@@ -210,6 +210,7 @@ export default function App() {
 
   const pendingMirrorSyncRef = useRef<boolean>(false);
   const mirrorBaselineArmedRef = useRef<boolean>(false);
+  const availabilityBaselineArmedRef = useRef<boolean>(false);
   const staffBaselineArmedRef = useRef<boolean>(false);
   const serverSyncedRef = useRef({
     appointments: false,
@@ -222,6 +223,8 @@ export default function App() {
     requests: false
   });
   const [isServerMirrorReady, setIsServerMirrorReady] = useState(false);
+  const [isServerAvailabilityReady, setIsServerAvailabilityReady] = useState(false);
+  const [isServerRequestsReady, setIsServerRequestsReady] = useState(false);
   const [isServerStaffReady, setIsServerStaffReady] = useState(false);
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const decidedRequestsRef = useRef<
@@ -307,6 +310,7 @@ export default function App() {
           setIsProfessionalsLoaded(false);
           pendingMirrorSyncRef.current = false;
           mirrorBaselineArmedRef.current = false;
+          availabilityBaselineArmedRef.current = false;
           staffBaselineArmedRef.current = false;
           serverSyncedRef.current = {
             appointments: false,
@@ -319,6 +323,8 @@ export default function App() {
             requests: false
           };
           setIsServerMirrorReady(false);
+          setIsServerAvailabilityReady(false);
+          setIsServerRequestsReady(false);
           setIsServerStaffReady(false);
           MarqeiService.clearSessionCaches();
           decidedRequestsRef.current.clear();
@@ -359,6 +365,7 @@ export default function App() {
     setIsProfessionalsLoaded(false);
     pendingMirrorSyncRef.current = false;
     mirrorBaselineArmedRef.current = false;
+    availabilityBaselineArmedRef.current = false;
     staffBaselineArmedRef.current = false;
     serverSyncedRef.current = {
       appointments: false,
@@ -371,6 +378,8 @@ export default function App() {
       requests: false
     };
     setIsServerMirrorReady(false);
+    setIsServerAvailabilityReady(false);
+    setIsServerRequestsReady(false);
     setIsServerStaffReady(false);
     decidedRequestsRef.current.clear();
     pendingRequestDecisionsRef.current.clear();
@@ -387,16 +396,11 @@ export default function App() {
 
     const checkMirrorServerReady = () => {
       const s = serverSyncedRef.current;
-      if (
-        s.settings &&
-        s.appointments &&
-        s.services &&
-        s.blockedTimes &&
-        s.professionals &&
-        s.products &&
-        s.subscription
-      ) {
+      if (s.settings && s.services && s.professionals && s.products && s.subscription) {
         setIsServerMirrorReady(true);
+      }
+      if (s.settings && s.appointments && s.blockedTimes && s.professionals && s.subscription) {
+        setIsServerAvailabilityReady(true);
       }
       if (s.settings && s.professionals && s.subscription) {
         setIsServerStaffReady(true);
@@ -566,6 +570,8 @@ export default function App() {
 
     if (!isFirebaseLive || !currentUid || !businessAccess || !isValidSlug(settings.bookingSlug || '')) {
       clearRequestNotificationState();
+      serverSyncedRef.current.requests = false;
+      setIsServerRequestsReady(false);
       setOnlineBookingRequests([]);
       return;
     }
@@ -589,7 +595,11 @@ export default function App() {
     const unsubReq = MarqeiService.subscribeToOnlineBookingRequests(
       currentUid,
       activeSlug,
-      (remoteReqs) => {
+      (remoteReqs, meta) => {
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.requests = true;
+          setIsServerRequestsReady(true);
+        }
         const merged = remoteReqs.map((req) => {
           const decided = decidedRequestsRef.current.get(req.id);
           if (decided && req.status === 'pendente') {
@@ -774,23 +784,73 @@ export default function App() {
           }
         }
         if (isValidSlug(settings.bookingSlug || '')) {
-          await MarqeiService.syncPublicBookingMirror(
+          await MarqeiService.syncPublicBookingAvailability(
             currentUid,
             settings,
-            services,
             appointments,
             blockedTimes,
             professionals,
-            onlineBookingRequests,
-            { products }
+            onlineBookingRequests
           );
         }
       })();
     }
   }, [isFirebaseLive, currentUid, isSubscriptionLoaded, businessAccess]);
 
-  // Sincronização automática do espelho público /public_booking/{slug}
-  // Nunca dispara em snapshots iniciais ou vindos do cache local; usa hash de conteúdo e debounce de 1,2s.
+  // Assinatura apenas dos campos de configuração que afetam o documento pesado /public_booking/{slug}
+  const mirrorSettingsSig = useMemo(
+    () =>
+      JSON.stringify({
+        onlineBookingEnabled: settings.onlineBookingEnabled,
+        autoConfirmOnlineBooking: settings.autoConfirmOnlineBooking,
+        bookingSlug: settings.bookingSlug,
+        businessName: settings.businessName,
+        businessSubtitle: settings.businessSubtitle,
+        businessLogoBase64: settings.businessLogoBase64,
+        coverPhotoBase64: settings.coverPhotoBase64,
+        primaryColorHex: settings.primaryColorHex,
+        secondaryColorHex: settings.secondaryColorHex,
+        backgroundColorHex: settings.backgroundColorHex,
+        businessAddress: settings.businessAddress,
+        businessWhatsapp: settings.businessWhatsapp,
+        businessInstagram: settings.businessInstagram,
+        galleryPhotosJson: settings.galleryPhotosJson,
+        bookingWorkingDays: settings.bookingWorkingDays,
+        bookingStartHour: settings.bookingStartHour,
+        bookingEndHour: settings.bookingEndHour,
+        bookingDayHoursJson: settings.bookingDayHoursJson,
+        bookingSlotStepMinutes: settings.bookingSlotStepMinutes,
+        bookingMinAdvanceHours: settings.bookingMinAdvanceHours,
+        bookingMaxDaysAhead: settings.bookingMaxDaysAhead
+      }),
+    [
+      settings.onlineBookingEnabled,
+      settings.autoConfirmOnlineBooking,
+      settings.bookingSlug,
+      settings.businessName,
+      settings.businessSubtitle,
+      settings.businessLogoBase64,
+      settings.coverPhotoBase64,
+      settings.primaryColorHex,
+      settings.secondaryColorHex,
+      settings.backgroundColorHex,
+      settings.businessAddress,
+      settings.businessWhatsapp,
+      settings.businessInstagram,
+      settings.galleryPhotosJson,
+      settings.bookingWorkingDays,
+      settings.bookingStartHour,
+      settings.bookingEndHour,
+      settings.bookingDayHoursJson,
+      settings.bookingSlotStepMinutes,
+      settings.bookingMinAdvanceHours,
+      settings.bookingMaxDaysAhead
+    ]
+  );
+
+  // Sincronização automática do documento pesado /public_booking/{slug}
+  // Roda APENAS quando configurações da loja, horários, serviços, profissionais, produtos, cores ou fotos mudam.
+  // Ignora snapshots do cache local, usa hash SHA-256 em localStorage e debounce de 1,2s.
   useEffect(() => {
     if (!isFirebaseLive || !currentUid || !isValidSlug(settings.bookingSlug || '')) {
       return;
@@ -806,9 +866,7 @@ export default function App() {
     if (
       !isServerMirrorReady ||
       !isSettingsLoaded ||
-      !isAppointmentsLoaded ||
       !isServicesLoaded ||
-      !isBlockedTimesLoaded ||
       !isProfessionalsLoaded
     ) {
       pendingMirrorSyncRef.current = true;
@@ -843,17 +901,70 @@ export default function App() {
     isSubscriptionLoaded,
     businessAccess,
     isSettingsLoaded,
-    isAppointmentsLoaded,
     isServicesLoaded,
+    isProfessionalsLoaded,
+    mirrorSettingsSig,
+    services,
+    professionals,
+    products
+  ]);
+
+  // Sincronização automática do subdocumento leve /public_booking/{slug}/availability/current
+  // Roda quando agendamentos, bloqueios, pedidos online ou disponibilidade mudam (debounce ~900ms + hash localStorage).
+  useEffect(() => {
+    if (!isFirebaseLive || !currentUid || !isValidSlug(settings.bookingSlug || '')) {
+      return;
+    }
+    if (!isSubscriptionLoaded || !businessAccess) {
+      return;
+    }
+    if (
+      !isServerAvailabilityReady ||
+      !isSettingsLoaded ||
+      !isAppointmentsLoaded ||
+      !isBlockedTimesLoaded ||
+      !isProfessionalsLoaded ||
+      (settings.onlineBookingEnabled && !isServerRequestsReady)
+    ) {
+      return;
+    }
+
+    // Não grava no primeiro carregamento de snapshots vindos do servidor
+    if (!availabilityBaselineArmedRef.current) {
+      availabilityBaselineArmedRef.current = true;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      MarqeiService.syncPublicBookingAvailability(
+        currentUid,
+        settings,
+        appointments,
+        blockedTimes,
+        professionals,
+        onlineBookingRequests,
+        { force: false }
+      );
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [
+    isFirebaseLive,
+    currentUid,
+    isServerAvailabilityReady,
+    isServerRequestsReady,
+    isSubscriptionLoaded,
+    businessAccess,
+    isSettingsLoaded,
+    isAppointmentsLoaded,
     isBlockedTimesLoaded,
     isProfessionalsLoaded,
-    settings,
-    services,
+    settings.bookingSlug,
+    settings.onlineBookingEnabled,
+    settings.bookingMaxDaysAhead,
     appointments,
     blockedTimes,
     professionals,
-    onlineBookingRequests,
-    products
+    onlineBookingRequests
   ]);
 
   // ==================== MODO EQUIPE (STAFF MODE) LISTENERS ====================
@@ -1150,6 +1261,7 @@ export default function App() {
     setInfoNotice('');
     lastStaffSyncSigRef.current = '';
     mirrorBaselineArmedRef.current = false;
+    availabilityBaselineArmedRef.current = false;
     staffBaselineArmedRef.current = false;
     serverSyncedRef.current = {
       appointments: false,
@@ -1162,6 +1274,8 @@ export default function App() {
       requests: false
     };
     setIsServerMirrorReady(false);
+    setIsServerAvailabilityReady(false);
+    setIsServerRequestsReady(false);
     setIsServerStaffReady(false);
     MarqeiService.clearSessionCaches();
     setSelectedAgendaProfId(null);
@@ -1889,10 +2003,13 @@ export default function App() {
       'businessInstagram' in updates ||
       'galleryPhotosJson' in updates;
 
+    const toggledEnabled = 'onlineBookingEnabled' in updates;
+    const touchedMaxDays = 'bookingMaxDaysAhead' in updates;
+
     if (
-      touchedVitrine &&
+      (touchedVitrine || toggledEnabled) &&
       businessAccess &&
-      next.onlineBookingEnabled &&
+      (next.onlineBookingEnabled || toggledEnabled) &&
       isValidSlug(next.bookingSlug || '')
     ) {
       const syncMode = await MarqeiService.syncPublicBookingMirror(
@@ -1905,18 +2022,31 @@ export default function App() {
         onlineBookingRequests,
         { products, force: true }
       );
-      if (syncMode === 'legacy-minimal') {
-        showInfoToast(
-          'Salvo no painel! O link público atualizou os dados básicos, mas o servidor recusou a vitrine (cores/foto).',
-          0
+      if (toggledEnabled || touchedMaxDays) {
+        await MarqeiService.syncPublicBookingAvailability(
+          targetUid,
+          next,
+          appointments,
+          blockedTimes,
+          professionals,
+          onlineBookingRequests,
+          { force: toggledEnabled }
         );
-      } else if (syncMode === 'colors-no-images') {
-        showInfoToast(
-          'Salvo e cores aplicadas no link público! Apenas as fotos da vitrine não puderam ser enviadas.',
-          0
-        );
-      } else {
-        showInfoToast('Perfil e página pública atualizados!');
+      }
+      if (touchedVitrine && next.onlineBookingEnabled) {
+        if (syncMode === 'legacy-minimal') {
+          showInfoToast(
+            'Salvo no painel! O link público atualizou os dados básicos, mas o servidor recusou a vitrine (cores/foto).',
+            0
+          );
+        } else if (syncMode === 'colors-no-images') {
+          showInfoToast(
+            'Salvo e cores aplicadas no link público! Apenas as fotos da vitrine não puderam ser enviadas.',
+            0
+          );
+        } else {
+          showInfoToast('Perfil e página pública atualizados!');
+        }
       }
     }
   };
@@ -2291,6 +2421,15 @@ export default function App() {
         onlineBookingRequests,
         { throwOnError: true, products, force: true }
       );
+      await MarqeiService.syncPublicBookingAvailability(
+        targetUid,
+        nextSettings,
+        appointments,
+        blockedTimes,
+        professionals,
+        onlineBookingRequests,
+        { throwOnError: false, force: true }
+      );
     }
 
     setSettings(nextSettings);
@@ -2630,15 +2769,13 @@ export default function App() {
           }
         );
       } finally {
-        await MarqeiService.syncPublicBookingMirror(
+        await MarqeiService.syncPublicBookingAvailability(
           targetUid,
           settings,
-          services,
           nextAppointments,
           blockedTimes,
           professionals,
-          nextRequests,
-          { products: nextProductsState }
+          nextRequests
         );
       }
     }
@@ -2696,15 +2833,13 @@ export default function App() {
           }
         );
       } finally {
-        await MarqeiService.syncPublicBookingMirror(
+        await MarqeiService.syncPublicBookingAvailability(
           targetUid,
           settings,
-          services,
           appointments,
           blockedTimes,
           professionals,
-          nextRequests,
-          { products }
+          nextRequests
         );
       }
     }

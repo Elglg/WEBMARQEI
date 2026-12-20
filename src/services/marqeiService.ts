@@ -352,6 +352,7 @@ export type PublicMirrorSyncResult =
 export class MarqeiService {
   private static mirrorSyncChains = new Map<string, Promise<unknown>>();
   private static mirrorHashCache = new Map<string, string>();
+  private static availabilityHashCache = new Map<string, string>();
   private static profileSigCache = new Map<string, string>();
   private static serverTombstoneIdsByUser = new Map<string, Set<string>>();
   private static serverTombstonesLoadedUsers = new Set<string>();
@@ -369,13 +370,19 @@ export class MarqeiService {
       this.subscriptionEnsureInFlight.delete(userId);
       this.fullReconcileInFlight.delete(userId);
       for (const k of Array.from(this.mirrorHashCache.keys())) {
-        if (k.startsWith(`${userId}::`)) {
+        if (k.startsWith(`${userId}:`)) {
           this.mirrorHashCache.delete(k);
+        }
+      }
+      for (const k of Array.from(this.availabilityHashCache.keys())) {
+        if (k.startsWith(`${userId}:`)) {
+          this.availabilityHashCache.delete(k);
         }
       }
       return;
     }
     this.mirrorHashCache.clear();
+    this.availabilityHashCache.clear();
     this.profileSigCache.clear();
     this.serverTombstoneIdsByUser.clear();
     this.serverTombstonesLoadedUsers.clear();
@@ -393,8 +400,12 @@ export class MarqeiService {
     return `mirror_key_${userId}`;
   }
 
-  private static getMirrorHashStorageKey(userId: string): string {
-    return `mirror_hash_${userId}`;
+  private static getMirrorHashStorageKey(userId: string, slug?: string): string {
+    return slug ? `mirror_hash_${userId}:${slug}` : `mirror_hash_${userId}`;
+  }
+
+  private static getAvailabilityHashStorageKey(userId: string, slug: string): string {
+    return `avail_hash_${userId}:${slug}`;
   }
 
   private static getStaffMemberStorageKey(userId: string, email: string): string {
@@ -420,16 +431,30 @@ export class MarqeiService {
 
   private static clearMirrorHashCache(userId: string, slug?: string): void {
     if (slug) {
-      this.mirrorHashCache.delete(`${userId}::${slug}`);
+      this.mirrorHashCache.delete(`${userId}:${slug}`);
+      safeRemoveLocalStorage(this.getMirrorHashStorageKey(userId, slug));
     } else {
       for (const k of Array.from(this.mirrorHashCache.keys())) {
-        if (k.startsWith(`${userId}::`)) {
+        if (k.startsWith(`${userId}:`)) {
           this.mirrorHashCache.delete(k);
         }
       }
     }
     safeRemoveLocalStorage(this.getMirrorKeyStorageKey(userId));
     safeRemoveLocalStorage(this.getMirrorHashStorageKey(userId));
+  }
+
+  private static clearAvailabilityHashCache(userId: string, slug?: string): void {
+    if (slug) {
+      this.availabilityHashCache.delete(`${userId}:${slug}`);
+      safeRemoveLocalStorage(this.getAvailabilityHashStorageKey(userId, slug));
+    } else {
+      for (const k of Array.from(this.availabilityHashCache.keys())) {
+        if (k.startsWith(`${userId}:`)) {
+          this.availabilityHashCache.delete(k);
+        }
+      }
+    }
   }
 
   public static async fullReconcile(
@@ -2704,21 +2729,6 @@ export class MarqeiService {
             })
         : [];
 
-      const busySlotsPayload = enabled
-        ? computeFutureBusySlots(
-            appointments,
-            blockedTimes,
-            settings.bookingMaxDaysAhead || 30,
-            pendingRequests,
-            professionals
-          ).map((slot) => ({
-            date: String(slot.date),
-            startTime: String(slot.startTime),
-            durationMinutes: Math.round(Math.max(5, Number(slot.durationMinutes) || 30)),
-            professionalId: String(slot.professionalId || '')
-          }))
-        : [];
-
       const professionalsPayload = enabled
         ? professionals
             .filter((p) => p.active && p.availableOnline)
@@ -2800,7 +2810,6 @@ export class MarqeiService {
         maxDaysAhead: safeMaxDays,
         services: servicesPayload,
         products: productsPayload,
-        busySlots: busySlotsPayload,
         professionals: professionalsPayload,
         primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
         secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
@@ -2817,17 +2826,15 @@ export class MarqeiService {
       fitPublicBookingPayloadToBudget(payload);
 
       const contentHash = await computeContentHashSha256(payload);
-      const cacheKey = `${userId}::${cleanSlug}`;
+      const cacheKey = `${userId}:${cleanSlug}`;
       const mirrorKeyStorageKey = this.getMirrorKeyStorageKey(userId);
-      const mirrorHashStorageKey = this.getMirrorHashStorageKey(userId);
+      const mirrorSlugHashKey = this.getMirrorHashStorageKey(userId, cleanSlug);
       const savedMirrorKey = safeReadLocalStorage(mirrorKeyStorageKey);
-      const savedMirrorHash = safeReadLocalStorage(mirrorHashStorageKey);
+      const savedMirrorHash = safeReadLocalStorage(mirrorSlugHashKey);
       if (savedMirrorKey && savedMirrorKey !== cleanSlug) {
-        this.mirrorHashCache.delete(`${userId}::${savedMirrorKey}`);
+        this.mirrorHashCache.delete(`${userId}:${savedMirrorKey}`);
       }
-      const lastHash =
-        this.mirrorHashCache.get(cacheKey) ||
-        (savedMirrorKey === cleanSlug ? savedMirrorHash : '');
+      const lastHash = this.mirrorHashCache.get(cacheKey) || savedMirrorHash;
 
       if (!options?.force && lastHash && lastHash === contentHash) {
         this.mirrorHashCache.set(cacheKey, contentHash);
@@ -2837,7 +2844,7 @@ export class MarqeiService {
       const rememberHash = () => {
         this.mirrorHashCache.set(cacheKey, contentHash);
         safeWriteLocalStorage(mirrorKeyStorageKey, cleanSlug);
-        safeWriteLocalStorage(mirrorHashStorageKey, contentHash);
+        safeWriteLocalStorage(mirrorSlugHashKey, contentHash);
       };
 
       try {
@@ -2956,7 +2963,6 @@ export class MarqeiService {
                 minAdvanceHours: payload.minAdvanceHours,
                 maxDaysAhead: payload.maxDaysAhead,
                 services: payload.services,
-                busySlots: payload.busySlots,
                 professionals: payload.professionals,
                 updatedAt: serverTimestamp()
               };
@@ -2993,6 +2999,91 @@ export class MarqeiService {
     });
   }
 
+  /**
+   * Atualiza APENAS o subdocumento leve public_booking/{slug}/availability/current
+   * com os campos exatos permitidos pelas regras do Firestore (sem fotos/vitrine).
+   * Ideal para Firestore Enterprise (1 write unit = 1 KiB).
+   */
+  public static async syncPublicBookingAvailability(
+    userId: string,
+    settings: BusinessSettings,
+    appointments: Appointment[],
+    blockedTimes: BlockedTime[],
+    professionals: Professional[],
+    pendingRequests: OnlineBookingRequest[] = [],
+    options?: { throwOnError?: boolean; force?: boolean }
+  ): Promise<'updated' | 'skipped'> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
+    const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
+    if (!isValidSlug(cleanSlug)) return 'skipped';
+
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return 'skipped';
+
+    return this.enqueueMirrorSync(userId, async () => {
+      const enabled = Boolean(settings.onlineBookingEnabled);
+      const busySlotsPayload = enabled
+        ? computeFutureBusySlots(
+            appointments,
+            blockedTimes,
+            settings.bookingMaxDaysAhead || 30,
+            pendingRequests,
+            professionals
+          ).map((slot) => ({
+            date: String(slot.date),
+            startTime: String(slot.startTime),
+            durationMinutes: Math.round(Math.max(5, Number(slot.durationMinutes) || 30)),
+            professionalId: String(slot.professionalId || '')
+          }))
+        : [];
+
+      const hashTarget: Record<string, any> = {
+        slug: cleanSlug,
+        ownerUid: userId,
+        enabled,
+        busySlots: busySlotsPayload
+      };
+
+      const contentHash = await computeContentHashSha256(hashTarget);
+      const cacheKey = `${userId}:${cleanSlug}`;
+      const storageKey = this.getAvailabilityHashStorageKey(userId, cleanSlug);
+      const lastHash =
+        this.availabilityHashCache.get(cacheKey) || safeReadLocalStorage(storageKey);
+
+      if (!options?.force && lastHash && lastHash === contentHash) {
+        this.availabilityHashCache.set(cacheKey, contentHash);
+        return 'skipped';
+      }
+
+      const payload: Record<string, any> = {
+        slug: cleanSlug,
+        ownerUid: userId,
+        enabled,
+        busySlots: busySlotsPayload,
+        updatedAt: serverTimestamp(),
+        updatedAtMs: Date.now()
+      };
+
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'public_booking', cleanSlug, 'availability', 'current'), payload),
+          15000,
+          'Tempo limite excedido ao atualizar disponibilidade do link.'
+        );
+        this.availabilityHashCache.set(cacheKey, contentHash);
+        safeWriteLocalStorage(storageKey, contentHash);
+        return 'updated';
+      } catch (e) {
+        this.clearAvailabilityHashCache(userId, cleanSlug);
+        console.warn('Erro ao atualizar disponibilidade leve (availability/current):', e);
+        if (options?.throwOnError) {
+          throw new Error(friendlyFirestorePublishError(e));
+        }
+        return 'skipped';
+      }
+    });
+  }
+
   public static async rotatePublicBookingSlug(
     userId: string,
     oldSlug: string,
@@ -3019,17 +3110,36 @@ export class MarqeiService {
         force: options?.force ?? true
       }
     );
+    await this.syncPublicBookingAvailability(
+      userId,
+      newSettings,
+      appointments,
+      blockedTimes,
+      professionals,
+      pendingRequests,
+      {
+        throwOnError: options?.throwOnError ?? false,
+        force: options?.force ?? true
+      }
+    );
     const cleanOld = sanitizeSlug(oldSlug);
     const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
     if (cleanOld && cleanOld !== cleanNew && isValidSlug(cleanOld)) {
-      this.mirrorHashCache.delete(`${userId}::${cleanOld}`);
-      if (safeReadLocalStorage(this.getMirrorKeyStorageKey(userId)) === cleanOld) {
-        safeRemoveLocalStorage(this.getMirrorKeyStorageKey(userId));
-        safeRemoveLocalStorage(this.getMirrorHashStorageKey(userId));
-      }
+      this.clearMirrorHashCache(userId, cleanOld);
+      this.clearAvailabilityHashCache(userId, cleanOld);
       const { db, isConfigured } = this.getDb();
       if (isConfigured && db) {
         await this.enqueueMirrorSync(userId, async () => {
+          // Sempre apague public_booking/{oldSlug}/availability/current ANTES de apagar public_booking/{oldSlug}
+          try {
+            await withTimeout(
+              deleteDoc(doc(db, 'public_booking', cleanOld, 'availability', 'current')),
+              15000,
+              'Tempo limite excedido ao remover disponibilidade antiga.'
+            );
+          } catch (e) {
+            console.warn('Não foi possível remover availability/current anterior:', e);
+          }
           try {
             await withTimeout(
               deleteDoc(doc(db, 'public_booking', cleanOld)),
@@ -3064,6 +3174,11 @@ export class MarqeiService {
     }
 
     const docRef = doc(db, 'public_booking', cleanSlug);
+    const availRef = doc(db, 'public_booking', cleanSlug, 'availability', 'current');
+    let latestProfile: PublicBookingProfile | null = null;
+    let latestAvail: { busySlots: any[]; enabled?: boolean } | null = null;
+    let disposed = false;
+
     const parseDoc = (raw: Record<string, any> | undefined): PublicBookingProfile | null => {
       if (!raw) return null;
       return {
@@ -3097,38 +3212,62 @@ export class MarqeiService {
       };
     };
 
-    getDocFromServer(docRef)
-      .then((snap) => {
+    const emitMerged = () => {
+      if (disposed || !latestProfile) return;
+      const merged: PublicBookingProfile = latestAvail
+        ? {
+            ...latestProfile,
+            busySlots: latestAvail.busySlots,
+            enabled:
+              latestAvail.enabled !== undefined ? latestAvail.enabled : latestProfile.enabled
+          }
+        : latestProfile;
+      if (!merged.enabled) {
+        callbacks.onData(merged, 'disabled');
+        return;
+      }
+      callbacks.onData(merged);
+    };
+
+    Promise.all([
+      getDocFromServer(docRef),
+      getDocFromServer(availRef).catch(() => null)
+    ])
+      .then(([snap, availSnap]) => {
+        if (disposed) return;
+        if (availSnap && availSnap.exists()) {
+          const av = availSnap.data() as Record<string, any>;
+          latestAvail = {
+            busySlots: Array.isArray(av.busySlots) ? av.busySlots : [],
+            enabled: typeof av.enabled === 'boolean' ? av.enabled : undefined
+          };
+        }
         if (!snap.exists()) {
+          latestProfile = null;
           callbacks.onData(null, 'missing');
           return;
         }
-        const parsed = parseDoc(snap.data() as Record<string, any>);
-        if (!parsed || !parsed.enabled) {
-          callbacks.onData(parsed, 'disabled');
-          return;
-        }
-        callbacks.onData(parsed);
+        latestProfile = parseDoc(snap.data() as Record<string, any>);
+        emitMerged();
       })
       .catch(() => {
-        // Fallback to realtime listener below
+        // Fallback to realtime listeners below
       });
 
-    return onSnapshot(
+    const unsubProfile = onSnapshot(
       docRef,
       (snap) => {
+        if (disposed) return;
         if (!snap.exists()) {
+          latestProfile = null;
           callbacks.onData(null, 'missing');
           return;
         }
-        const parsed = parseDoc(snap.data() as Record<string, any>);
-        if (!parsed || !parsed.enabled) {
-          callbacks.onData(parsed, 'disabled');
-          return;
-        }
-        callbacks.onData(parsed);
+        latestProfile = parseDoc(snap.data() as Record<string, any>);
+        emitMerged();
       },
       (err: any) => {
+        if (disposed) return;
         const code = String(err?.code || '').toLowerCase();
         const msg = String(err?.message || '').toLowerCase();
         const isPerm =
@@ -3138,6 +3277,30 @@ export class MarqeiService {
         callbacks.onError?.(err, isPerm ? 'permission-denied' : 'error');
       }
     );
+
+    const unsubAvail = onSnapshot(
+      availRef,
+      (snap) => {
+        if (disposed) return;
+        if (snap.exists()) {
+          const av = snap.data() as Record<string, any>;
+          latestAvail = {
+            busySlots: Array.isArray(av.busySlots) ? av.busySlots : [],
+            enabled: typeof av.enabled === 'boolean' ? av.enabled : undefined
+          };
+          emitMerged();
+        }
+      },
+      () => {
+        // Fallback silencioso para busySlots legado do documento principal
+      }
+    );
+
+    return () => {
+      disposed = true;
+      unsubProfile();
+      unsubAvail();
+    };
   }
 
   public static async getPublicBookingOnceFromServer(slug: string): Promise<PublicBookingProfile | null> {
@@ -3147,19 +3310,28 @@ export class MarqeiService {
     if (!isConfigured || !db) return null;
 
     const docRef = doc(db, 'public_booking', cleanSlug);
-    const snap = await withTimeout(
-      getDocFromServer(docRef),
-      10000,
-      'Tempo limite excedido ao validar disponibilidade.'
-    ).catch(() =>
-      withTimeout(getDoc(docRef), 5000, 'Tempo limite excedido ao ler agenda.')
-    );
+    const availRef = doc(db, 'public_booking', cleanSlug, 'availability', 'current');
+    const [snap, availSnap] = await Promise.all([
+      withTimeout(
+        getDocFromServer(docRef),
+        10000,
+        'Tempo limite excedido ao validar disponibilidade.'
+      ).catch(() =>
+        withTimeout(getDoc(docRef), 5000, 'Tempo limite excedido ao ler agenda.')
+      ),
+      withTimeout(getDocFromServer(availRef), 8000, '').catch(() => null)
+    ]);
     if (!snap.exists()) return null;
     const raw = snap.data() as Record<string, any>;
+    const availRaw =
+      availSnap && availSnap.exists() ? (availSnap.data() as Record<string, any>) : null;
     return {
       slug: String(raw.slug || cleanSlug),
       ownerUid: String(raw.ownerUid || ''),
-      enabled: Boolean(raw.enabled),
+      enabled:
+        availRaw && typeof availRaw.enabled === 'boolean'
+          ? availRaw.enabled
+          : Boolean(raw.enabled),
       autoConfirmOnlineBooking: Boolean(raw.autoConfirmOnlineBooking),
       businessName: String(raw.businessName || 'Estabelecimento'),
       businessSubtitle: String(raw.businessSubtitle || ''),
@@ -3172,7 +3344,12 @@ export class MarqeiService {
       maxDaysAhead: Number(raw.maxDaysAhead) || 30,
       services: Array.isArray(raw.services) ? raw.services : [],
       products: Array.isArray(raw.products) ? raw.products : [],
-      busySlots: Array.isArray(raw.busySlots) ? raw.busySlots : [],
+      busySlots:
+        availRaw && Array.isArray(availRaw.busySlots)
+          ? availRaw.busySlots
+          : Array.isArray(raw.busySlots)
+            ? raw.busySlots
+            : [],
       professionals: Array.isArray(raw.professionals) ? raw.professionals : [],
       primaryColorHex: String(raw.primaryColorHex || ''),
       secondaryColorHex: String(raw.secondaryColorHex || ''),
