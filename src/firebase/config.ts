@@ -1,5 +1,5 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getFirestore, initializeFirestore, Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, Firestore, FirestoreSettings } from 'firebase/firestore';
 import { getAuth, Auth } from 'firebase/auth';
 
 /**
@@ -56,8 +56,9 @@ export const initializeMarqeiFirebase = (): {
         firestore = initializeFirestore(
           app,
           {
-            experimentalAutoDetectLongPolling: true
-          },
+            experimentalAutoDetectLongPolling: true,
+            useFetchStreams: false
+          } as FirestoreSettings,
           MARQEI_FIREBASE_CONSTANTS.databaseId
         );
       } catch {

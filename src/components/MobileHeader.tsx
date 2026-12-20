@@ -1,5 +1,5 @@
 import React from 'react';
-import { Pencil, Bell, BellRing, Cloud, LogOut, Shield, Users, HelpCircle } from 'lucide-react';
+import { Pencil, Bell, BellRing, Cloud, LogOut, Shield, Users, HelpCircle, RefreshCw } from 'lucide-react';
 import { UserBusinessProfile, UserRole } from '../types/marqei';
 import { resolveBusinessLogoSrc } from '../utils/marqeiUtils';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -23,6 +23,8 @@ interface MobileHeaderProps {
   onOpenOnlineRequests?: () => void;
   onOpenHelpCenter?: () => void;
   onOpenNotifications: () => void;
+  onManualSync?: () => void;
+  isManualSyncing?: boolean;
   onOpenSyncModal?: () => void;
   onToggleRole: () => void;
   onLogout: () => void;
@@ -47,6 +49,8 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
   onOpenOnlineRequests,
   onOpenHelpCenter,
   onOpenNotifications,
+  onManualSync,
+  isManualSyncing = false,
   onOpenSyncModal,
   onToggleRole,
   onLogout
@@ -180,6 +184,19 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#0F7838] ring-2 ring-white" />
             )}
           </button>
+
+          {isOwner && onManualSync && (
+            <button
+              type="button"
+              onClick={onManualSync}
+              disabled={isManualSyncing}
+              className="w-10 h-10 rounded-xl bg-[#F6F6F8] hover:bg-[#ECECF1] flex items-center justify-center text-[#4A4A56] hover:text-[#0F0F12] transition cursor-pointer disabled:opacity-60"
+              title="Sincronizar dados agora"
+              aria-label="Sincronizar"
+            >
+              <RefreshCw className={`w-4 h-4 ${isManualSyncing ? 'animate-spin text-[#FF7A1A]' : ''}`} />
+            </button>
+          )}
 
           {isAdmin && onOpenSyncModal && (
             <button

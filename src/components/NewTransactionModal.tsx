@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { X, DollarSign, ArrowUp, ArrowDown, Tag, User, Calendar, Trash2 } from 'lucide-react';
 import { Client, PaymentMethod, Transaction } from '../types/marqei';
 import { getTodayIsoDate } from '../utils/marqeiUtils';
+import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface NewTransactionModalProps {
   isOpen: boolean;
@@ -29,6 +30,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
   const [value, setValue] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<NonNullable<Transaction['paymentMethod']>>('Pix');
   const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -47,6 +49,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
       setValue('');
       setPaymentMethod('Pix');
     }
+    setErrorMsg('');
   }, [isOpen, editingTransaction]);
 
   if (!isOpen) return null;
@@ -58,6 +61,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
 
     const linkedClient = clients.find((c) => c.id === selectedClientId);
     setIsSaving(true);
+    setErrorMsg('');
     try {
       await onSave({
         id: editingTransaction?.id,
@@ -73,6 +77,8 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
         clientNameSnapshot: linkedClient?.name || editingTransaction?.clientNameSnapshot || ''
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar o lançamento. Tente novamente.');
     } finally {
       setIsSaving(false);
     }
@@ -81,9 +87,12 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
   const handleDelete = async () => {
     if (!editingTransaction || !onDelete) return;
     setIsSaving(true);
+    setErrorMsg('');
     try {
       await onDelete(editingTransaction.id);
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível excluir o lançamento. Tente novamente.');
     } finally {
       setIsSaving(false);
     }
@@ -91,6 +100,7 @@ export const NewTransactionModal: React.FC<NewTransactionModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
       <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#D6D6DC]">
         <div className="flex items-center justify-between pb-3 border-b border-gray-100">
           <h3 className="text-base font-bold text-[#0F0F12] flex items-center gap-2">

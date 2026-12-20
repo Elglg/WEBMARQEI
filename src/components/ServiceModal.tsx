@@ -195,6 +195,8 @@ export const ServiceModal: React.FC<ServiceModalProps> = ({
         photoBase64
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar o serviço. Tente novamente.');
     } finally {
       setIsSaving(false);
     }

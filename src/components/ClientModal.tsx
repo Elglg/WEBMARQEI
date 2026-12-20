@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, User, Phone, Gift, FileText } from 'lucide-react';
 import { Client, ClientType } from '../types/marqei';
 import { getTodayIsoDate } from '../utils/marqeiUtils';
+import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface ClientModalProps {
   isOpen: boolean;
@@ -32,6 +33,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
   const [birthday, setBirthday] = useState('');
   const [notes, setNotes] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -51,6 +53,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
       setBirthday('');
       setNotes('');
     }
+    setErrorMsg('');
   }, [isOpen, editingClient, prefillContact]);
 
   if (!isOpen) return null;
@@ -59,6 +62,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
     setIsSaving(true);
+    setErrorMsg('');
     try {
       await onSave({
         id: editingClient?.id,
@@ -71,6 +75,8 @@ export const ClientModal: React.FC<ClientModalProps> = ({
         customLastVisit: editingClient?.customLastVisit
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar o cliente. Tente novamente.');
     } finally {
       setIsSaving(false);
     }
@@ -78,6 +84,7 @@ export const ClientModal: React.FC<ClientModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
       <div className="bg-white rounded-3xl w-full max-w-md p-6 shadow-2xl border border-[#D6D6DC]">
         <div className="flex items-center justify-between border-b border-gray-100 pb-3">
           <h3 className="text-base font-bold text-[#0F0F12] flex items-center gap-2">

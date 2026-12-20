@@ -58,6 +58,8 @@ export const BlockTimeModal: React.FC<BlockTimeModalProps> = ({
       });
       setReason('');
       onClose();
+    } catch (err: any) {
+      setError(err?.message || 'Não foi possível bloquear o horário. Tente novamente.');
     } finally {
       setIsSaving(false);
     }
@@ -183,7 +185,14 @@ export const BlockTimeModal: React.FC<BlockTimeModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onDeleteBlock(b.id)}
+                    onClick={async () => {
+                      setError('');
+                      try {
+                        await onDeleteBlock(b.id);
+                      } catch (err: any) {
+                        setError(err?.message || 'Não foi possível remover o bloqueio.');
+                      }
+                    }}
                     className="p-2 rounded-lg text-[#C62828] hover:bg-white transition cursor-pointer"
                     title="Remover bloqueio"
                   >

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Bell, Check } from 'lucide-react';
 import { BusinessSettings } from '../types/marqei';
+import { ErrorPopupToast } from './ErrorPopupToast';
 
 interface NotificationSettingsModalProps {
   isOpen: boolean;
@@ -24,6 +25,8 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   const [notifyNewClient, setNotifyNewClient] = useState(settings.notifyNewClient);
   const [notifyOnlineBooking, setNotifyOnlineBooking] = useState(settings.notifyOnlineBookingRequest);
   const [savedMsg, setSavedMsg] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     setEnabled(settings.notificationsEnabled);
@@ -35,26 +38,36 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
     setNotifyNewClient(settings.notifyNewClient);
     setNotifyOnlineBooking(settings.notifyOnlineBookingRequest);
     setSavedMsg(false);
+    setErrorMsg('');
   }, [settings, isOpen]);
 
   if (!isOpen) return null;
 
   const handleSave = async () => {
-    await onSaveSettings({
-      notificationsEnabled: enabled,
-      reminderMinutesBefore: minutesBefore,
-      notifyUpcomingReminder: notifyUpcoming,
-      notifyCancelledAppointments: notifyCancelled,
-      notifyClientArrived: notifyArrived,
-      notifyClientBirthday: notifyBirthday,
-      notifyNewClient: notifyNewClient,
-      notifyOnlineBookingRequest: notifyOnlineBooking
-    });
-    setSavedMsg(true);
-    setTimeout(() => {
-      setSavedMsg(false);
-      onClose();
-    }, 900);
+    setIsSaving(true);
+    setSavedMsg(false);
+    setErrorMsg('');
+    try {
+      await onSaveSettings({
+        notificationsEnabled: enabled,
+        reminderMinutesBefore: minutesBefore,
+        notifyUpcomingReminder: notifyUpcoming,
+        notifyCancelledAppointments: notifyCancelled,
+        notifyClientArrived: notifyArrived,
+        notifyClientBirthday: notifyBirthday,
+        notifyNewClient: notifyNewClient,
+        notifyOnlineBookingRequest: notifyOnlineBooking
+      });
+      setSavedMsg(true);
+      setTimeout(() => {
+        setSavedMsg(false);
+        onClose();
+      }, 900);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar as preferências. Tente novamente.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const categories = [
@@ -68,6 +81,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <ErrorPopupToast message={errorMsg} onClose={() => setErrorMsg('')} />
       <div className="bg-white rounded-t-3xl sm:rounded-3xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-2xl border border-[#D6D6DC] p-5 sm:p-6">
         <div className="flex items-center justify-between pb-3 border-b border-gray-100">
           <h3 className="text-lg font-bold text-[#0F0F12] flex items-center gap-2">
@@ -150,9 +164,10 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
           <button
             type="button"
             onClick={handleSave}
-            className="w-full min-h-[46px] rounded-xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer"
+            disabled={isSaving}
+            className="w-full min-h-[46px] rounded-xl bg-[#FF7A1A] hover:bg-[#D95500] text-white font-bold text-sm transition cursor-pointer disabled:opacity-50"
           >
-            Salvar Preferências
+            {isSaving ? 'Salvando...' : 'Salvar Preferências'}
           </button>
         </div>
       </div>

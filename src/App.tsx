@@ -209,6 +209,21 @@ export default function App() {
   const pendingConfirmTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const pendingMirrorSyncRef = useRef<boolean>(false);
+  const mirrorBaselineArmedRef = useRef<boolean>(false);
+  const staffBaselineArmedRef = useRef<boolean>(false);
+  const serverSyncedRef = useRef({
+    appointments: false,
+    services: false,
+    blockedTimes: false,
+    professionals: false,
+    settings: false,
+    products: false,
+    subscription: false,
+    requests: false
+  });
+  const [isServerMirrorReady, setIsServerMirrorReady] = useState(false);
+  const [isServerStaffReady, setIsServerStaffReady] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
   const decidedRequestsRef = useRef<
     Map<
       string,
@@ -291,6 +306,21 @@ export default function App() {
           setIsBlockedTimesLoaded(false);
           setIsProfessionalsLoaded(false);
           pendingMirrorSyncRef.current = false;
+          mirrorBaselineArmedRef.current = false;
+          staffBaselineArmedRef.current = false;
+          serverSyncedRef.current = {
+            appointments: false,
+            services: false,
+            blockedTimes: false,
+            professionals: false,
+            settings: false,
+            products: false,
+            subscription: false,
+            requests: false
+          };
+          setIsServerMirrorReady(false);
+          setIsServerStaffReady(false);
+          MarqeiService.clearSessionCaches();
           decidedRequestsRef.current.clear();
           pendingRequestDecisionsRef.current.clear();
           setStaffWorkspaces([]);
@@ -328,6 +358,20 @@ export default function App() {
     setIsBlockedTimesLoaded(false);
     setIsProfessionalsLoaded(false);
     pendingMirrorSyncRef.current = false;
+    mirrorBaselineArmedRef.current = false;
+    staffBaselineArmedRef.current = false;
+    serverSyncedRef.current = {
+      appointments: false,
+      services: false,
+      blockedTimes: false,
+      professionals: false,
+      settings: false,
+      products: false,
+      subscription: false,
+      requests: false
+    };
+    setIsServerMirrorReady(false);
+    setIsServerStaffReady(false);
     decidedRequestsRef.current.clear();
     pendingRequestDecisionsRef.current.clear();
     setAppointments([]);
@@ -341,7 +385,56 @@ export default function App() {
     setAllSubscriptions([]);
     setSelectedAgendaProfId(null);
 
-    // Garante criação/atualização do documento principal /users/{uid} (nome, e-mail, foto)
+    const checkMirrorServerReady = () => {
+      const s = serverSyncedRef.current;
+      if (
+        s.settings &&
+        s.appointments &&
+        s.services &&
+        s.blockedTimes &&
+        s.professionals &&
+        s.products &&
+        s.subscription
+      ) {
+        setIsServerMirrorReady(true);
+      }
+      if (s.settings && s.professionals && s.subscription) {
+        setIsServerStaffReady(true);
+      }
+    };
+
+    let activeEffect = true;
+    // Reconciliação completa apenas no primeiro acesso ou após 20 minutos (last_full_sync_<uid>)
+    MarqeiService.fullReconcile(currentUid, { force: false }).then((res) => {
+      if (!activeEffect || res.skipped || !res.data) return;
+      setAppointments(res.data.appointments);
+      setIsAppointmentsLoaded(true);
+      setClients(res.data.clients);
+      setServices(res.data.services);
+      setIsServicesLoaded(true);
+      setTransactions(res.data.transactions);
+      setProducts(res.data.products);
+      setBlockedTimes(res.data.blockedTimes);
+      setIsBlockedTimesLoaded(true);
+      setProfessionals(res.data.professionals);
+      setIsProfessionalsLoaded(true);
+      if (res.data.settings) {
+        setSettings(res.data.settings);
+        setIsSettingsLoaded(true);
+        if (res.data.settings.businessName) {
+          setProfile((p) => ({ ...p, displayName: res.data!.settings!.businessName }));
+        }
+        serverSyncedRef.current.settings = true;
+      }
+      serverSyncedRef.current.appointments = true;
+      serverSyncedRef.current.services = true;
+      serverSyncedRef.current.products = true;
+      serverSyncedRef.current.blockedTimes = true;
+      serverSyncedRef.current.professionals = true;
+      checkMirrorServerReady();
+    });
+
+    // Garante criação/atualização do documento principal /users/{uid} (apenas se mudou)
     MarqeiService.syncUserProfile(
       currentUid,
       authMetaRef.current.email,
@@ -351,45 +444,71 @@ export default function App() {
 
     const unsubApp = MarqeiService.subscribeToAppointments(
       currentUid,
-      (list) => {
+      (list, meta) => {
         setAppointments(list);
         setIsAppointmentsLoaded(true);
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.appointments = true;
+          checkMirrorServerReady();
+        }
       },
       () => setIsAppointmentsLoaded(true)
     );
     const unsubCli = MarqeiService.subscribeToClients(currentUid, setClients);
     const unsubSrv = MarqeiService.subscribeToServices(
       currentUid,
-      (list) => {
+      (list, meta) => {
         setServices(list);
         setIsServicesLoaded(true);
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.services = true;
+          checkMirrorServerReady();
+        }
       },
       () => setIsServicesLoaded(true)
     );
     const unsubTx = MarqeiService.subscribeToTransactions(currentUid, setTransactions);
-    const unsubProd = MarqeiService.subscribeToProducts(currentUid, setProducts);
+    const unsubProd = MarqeiService.subscribeToProducts(currentUid, (list, meta) => {
+      setProducts(list);
+      if (!meta?.fromCache) {
+        serverSyncedRef.current.products = true;
+        checkMirrorServerReady();
+      }
+    });
     const unsubBlk = MarqeiService.subscribeToBlockedTimes(
       currentUid,
-      (list) => {
+      (list, meta) => {
         setBlockedTimes(list);
         setIsBlockedTimesLoaded(true);
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.blockedTimes = true;
+          checkMirrorServerReady();
+        }
       },
       () => setIsBlockedTimesLoaded(true)
     );
     const unsubProf = MarqeiService.subscribeToProfessionals(
       currentUid,
-      (list) => {
+      (list, meta) => {
         setProfessionals(list);
         setIsProfessionalsLoaded(true);
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.professionals = true;
+          checkMirrorServerReady();
+        }
       },
       () => setIsProfessionalsLoaded(true)
     );
     const unsubSet = MarqeiService.subscribeToSettings(
       currentUid,
-      (data) => {
+      (data, meta) => {
         setSettings(data);
         if (data.businessName) {
           setProfile((p) => ({ ...p, displayName: data.businessName }));
+        }
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.settings = true;
+          checkMirrorServerReady();
         }
       },
       () => {
@@ -398,9 +517,13 @@ export default function App() {
     );
     const unsubSub = MarqeiService.subscribeToSubscription(
       currentUid,
-      (sub) => {
+      (sub, meta) => {
         setSubscription(sub);
         setIsSubscriptionLoaded(true);
+        if (!meta?.fromCache) {
+          serverSyncedRef.current.subscription = true;
+          checkMirrorServerReady();
+        }
       },
       {
         email: authMetaRef.current.email,
@@ -411,9 +534,13 @@ export default function App() {
         setIsSubscriptionLoaded(true);
       }
     );
-    const unsubCfg = MarqeiService.subscribeToAppConfig(setAppConfig);
+    const unsubCfg = MarqeiService.subscribeToAppConfig(setAppConfig, {
+      authEmail: authMetaRef.current.email,
+      isEmailVerified
+    });
 
     return () => {
+      activeEffect = false;
       unsubApp();
       unsubCli();
       unsubSrv();
@@ -663,6 +790,7 @@ export default function App() {
   }, [isFirebaseLive, currentUid, isSubscriptionLoaded, businessAccess]);
 
   // Sincronização automática do espelho público /public_booking/{slug}
+  // Nunca dispara em snapshots iniciais ou vindos do cache local; usa hash de conteúdo e debounce de 1,2s.
   useEffect(() => {
     if (!isFirebaseLive || !currentUid || !isValidSlug(settings.bookingSlug || '')) {
       return;
@@ -676,6 +804,7 @@ export default function App() {
       return;
     }
     if (
+      !isServerMirrorReady ||
       !isSettingsLoaded ||
       !isAppointmentsLoaded ||
       !isServicesLoaded ||
@@ -683,6 +812,13 @@ export default function App() {
       !isProfessionalsLoaded
     ) {
       pendingMirrorSyncRef.current = true;
+      return;
+    }
+
+    // Não grava no primeiro carregamento de snapshots vindos do servidor
+    if (!mirrorBaselineArmedRef.current) {
+      mirrorBaselineArmedRef.current = true;
+      pendingMirrorSyncRef.current = false;
       return;
     }
 
@@ -696,13 +832,14 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { products }
+        { products, force: false }
       );
-    }, 150);
+    }, 1200);
     return () => clearTimeout(timer);
   }, [
     isFirebaseLive,
     currentUid,
+    isServerMirrorReady,
     isSubscriptionLoaded,
     businessAccess,
     isSettingsLoaded,
@@ -855,9 +992,15 @@ export default function App() {
     return () => unsubWorkspace();
   }, [isFirebaseLive, isAuthenticated, activeStaffWorkspace]);
 
-  // Sincroniza acesso de equipe no Firestore sempre que plano Business, nome do salão ou profissionais mudarem
+  // Sincroniza acesso de equipe no Firestore apenas quando plano Business, nome do salão ou profissionais mudarem após a carga do servidor
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || !isSubscriptionLoaded || activeStaffWorkspace) {
+    if (
+      !isFirebaseLive ||
+      !currentUid ||
+      !isSubscriptionLoaded ||
+      !isServerStaffReady ||
+      activeStaffWorkspace
+    ) {
       return;
     }
     const resolvedBizName = settings.businessName || profile.displayName || 'Meu Negócio';
@@ -874,13 +1017,15 @@ export default function App() {
         color: p.colorHex
       }))
     });
-    if (sig === lastStaffSyncSigRef.current) return;
 
-    const hasAnyStaffEmail = professionals.some((p) => Boolean((p.email || '').trim()));
-    if (!hasAnyStaffEmail && lastStaffSyncSigRef.current === '') {
+    // Na primeira carga vinda do servidor, apenas registra a assinatura base sem disparar gravação
+    if (!staffBaselineArmedRef.current) {
+      staffBaselineArmedRef.current = true;
       lastStaffSyncSigRef.current = sig;
       return;
     }
+
+    if (sig === lastStaffSyncSigRef.current) return;
 
     const timer = setTimeout(() => {
       lastStaffSyncSigRef.current = sig;
@@ -890,13 +1035,14 @@ export default function App() {
         resolvedBizName,
         businessAccess
       );
-    }, 600);
+    }, 1200);
 
     return () => clearTimeout(timer);
   }, [
     isFirebaseLive,
     currentUid,
     isSubscriptionLoaded,
+    isServerStaffReady,
     activeStaffWorkspace,
     businessAccess,
     settings.businessName,
@@ -1003,6 +1149,21 @@ export default function App() {
     setStaffBannerNotice('');
     setInfoNotice('');
     lastStaffSyncSigRef.current = '';
+    mirrorBaselineArmedRef.current = false;
+    staffBaselineArmedRef.current = false;
+    serverSyncedRef.current = {
+      appointments: false,
+      services: false,
+      blockedTimes: false,
+      professionals: false,
+      settings: false,
+      products: false,
+      subscription: false,
+      requests: false
+    };
+    setIsServerMirrorReady(false);
+    setIsServerStaffReady(false);
+    MarqeiService.clearSessionCaches();
     setSelectedAgendaProfId(null);
     setIsOwnerPanelOpen(false);
     setIsSyncModalOpen(false);
@@ -1463,7 +1624,11 @@ export default function App() {
   }) => {
     if (!currentUid) return;
     const targetUid = currentUid;
-    const saved = await MarqeiService.saveClient(targetUid, clientData);
+    const existing = clientData.id ? clients.find((c) => c.id === clientData.id) : undefined;
+    const saved = await MarqeiService.saveClient(targetUid, {
+      ...clientData,
+      previousName: existing?.name
+    });
     setClients((prev) => {
       if (clientData.id) {
         return prev.map((c) => (c.id === saved.id ? saved : c));
@@ -1645,9 +1810,50 @@ export default function App() {
     }
   };
 
+  const handleManualSync = async () => {
+    if (!currentUid || isManualSyncing) return;
+    setIsManualSyncing(true);
+    try {
+      const res = await MarqeiService.fullReconcile(currentUid, { force: true });
+      if (res.data) {
+        setAppointments(res.data.appointments);
+        setIsAppointmentsLoaded(true);
+        setClients(res.data.clients);
+        setServices(res.data.services);
+        setIsServicesLoaded(true);
+        setTransactions(res.data.transactions);
+        setProducts(res.data.products);
+        setBlockedTimes(res.data.blockedTimes);
+        setIsBlockedTimesLoaded(true);
+        setProfessionals(res.data.professionals);
+        setIsProfessionalsLoaded(true);
+        if (res.data.settings) {
+          setSettings(res.data.settings);
+          setIsSettingsLoaded(true);
+          if (res.data.settings.businessName) {
+            setProfile((p) => ({ ...p, displayName: res.data!.settings!.businessName }));
+          }
+          serverSyncedRef.current.settings = true;
+        }
+        serverSyncedRef.current.appointments = true;
+        serverSyncedRef.current.services = true;
+        serverSyncedRef.current.products = true;
+        serverSyncedRef.current.blockedTimes = true;
+        serverSyncedRef.current.professionals = true;
+      }
+      showInfoToast('Dados sincronizados com o servidor!');
+    } catch (err: any) {
+      setStaffBannerNotice(err?.message || 'Não foi possível sincronizar agora.');
+    } finally {
+      setIsManualSyncing(false);
+    }
+  };
+
   const handleUpdateSettings = async (updates: Partial<BusinessSettings>) => {
     if (!currentUid) return;
     const targetUid = currentUid;
+    const prevSettings = settings;
+    const prevProfile = profile;
     const next: BusinessSettings = {
       ...settings,
       ...updates,
@@ -1660,7 +1866,15 @@ export default function App() {
     if (updates.businessName) {
       setProfile((prev) => ({ ...prev, displayName: updates.businessName! }));
     }
-    await MarqeiService.updateSettings(targetUid, next, businessAccess);
+    try {
+      await MarqeiService.updateSettings(targetUid, next, businessAccess);
+    } catch (err) {
+      setSettings(prevSettings);
+      if (updates.businessName) {
+        setProfile(prevProfile);
+      }
+      throw err;
+    }
 
     const touchedVitrine =
       'businessName' in updates ||
@@ -1689,7 +1903,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { products }
+        { products, force: true }
       );
       if (syncMode === 'legacy-minimal') {
         showInfoToast(
@@ -2064,7 +2278,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { throwOnError: true, products }
+        { throwOnError: true, products, force: true }
       );
     } else {
       syncMode = await MarqeiService.syncPublicBookingMirror(
@@ -2075,7 +2289,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { throwOnError: true, products }
+        { throwOnError: true, products, force: true }
       );
     }
 
@@ -2134,7 +2348,7 @@ export default function App() {
       blockedTimes,
       professionals,
       onlineBookingRequests,
-      { throwOnError: true, products }
+      { throwOnError: true, products, force: true }
     );
     setSettings(nextSettings);
     if (syncMode === 'legacy-minimal') {
@@ -2691,6 +2905,8 @@ export default function App() {
         onOpenOnlineRequests={openOnlineRequestsSafely}
         onOpenHelpCenter={() => setIsHelpCenterOpen(true)}
         onOpenNotifications={() => setIsNotificationsOpen(true)}
+        onManualSync={isFirebaseLive && currentUid ? handleManualSync : undefined}
+        isManualSyncing={isManualSyncing}
         onOpenSyncModal={isAdmin ? () => setIsSyncModalOpen(true) : undefined}
         onToggleRole={handleToggleRole}
         onLogout={handleLogout}

@@ -9,11 +9,14 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   where,
   serverTimestamp,
-  Timestamp
+  Timestamp,
+  DocumentSnapshot
 } from 'firebase/firestore';
 import { initializeMarqeiFirebase } from '../firebase/config';
+import { INITIAL_APP_CONFIG } from '../data/initialData';
 import {
   Appointment,
   AppointmentProductEntry,
@@ -57,6 +60,41 @@ import {
   toJpegDataUrl
 } from '../utils/marqeiUtils';
 
+const ADMIN_EMAIL = 'becca2julia@gmail.com';
+const FULL_SYNC_INTERVAL_MS = 20 * 60 * 1000;
+
+export interface SnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+export interface FullReconcileResult {
+  skipped: boolean;
+  lastFullSyncAt: number;
+  data?: {
+    appointments: Appointment[];
+    clients: Client[];
+    services: ServiceItem[];
+    transactions: Transaction[];
+    products: Product[];
+    blockedTimes: BlockedTime[];
+    professionals: Professional[];
+    settings: BusinessSettings | null;
+  };
+}
+
+export function isQuotaExceededError(err: unknown): boolean {
+  const code = String((err as any)?.code || '').toLowerCase();
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    code.includes('resource-exhausted') ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota_exceeded') ||
+    msg.includes('limite diário')
+  );
+}
+
 export function isPermissionDeniedError(err: unknown): boolean {
   const code = String((err as any)?.code || '').toLowerCase();
   const msg = String((err as any)?.message || err || '').toLowerCase();
@@ -67,31 +105,133 @@ export function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
-export function friendlyFirestorePublishError(err: unknown): string {
+export function isNetworkOrTimeoutError(err: unknown): boolean {
   const code = String((err as any)?.code || '').toLowerCase();
   const msg = String((err as any)?.message || err || '').toLowerCase();
-  if (isPermissionDeniedError(err)) {
-    return 'Permissão negada ao publicar link. Confirme se seu Plano Business está ativo e tente novamente.';
-  }
-  if (
+  return (
     code.includes('unavailable') ||
-    msg.includes('unavailable') ||
-    msg.includes('offline') ||
-    msg.includes('network')
-  ) {
-    return 'Sem conexão com o servidor. Verifique sua internet e tente novamente.';
-  }
-  if (
     code.includes('deadline-exceeded') ||
+    msg.includes('unavailable') ||
+    msg.includes('deadline-exceeded') ||
+    msg.includes('offline') ||
+    msg.includes('network') ||
     msg.includes('tempo limite') ||
-    msg.includes('timeout')
-  ) {
-    return 'Tempo limite excedido ao publicar o link. Verifique sua conexão e tente novamente.';
+    msg.includes('timeout') ||
+    msg.includes('failed to fetch')
+  );
+}
+
+export function friendlyFirestoreError(err: unknown, contextLabel = 'salvar os dados'): string {
+  if (isQuotaExceededError(err)) {
+    return 'O limite diário do banco de dados foi atingido. Aguarde a renovação da cota para continuar salvando.';
   }
-  if ((err as any)?.message && typeof (err as any).message === 'string') {
+  if (isPermissionDeniedError(err)) {
+    return `Permissão negada ao ${contextLabel}. Verifique seu plano e as regras de acesso.`;
+  }
+  if (isNetworkOrTimeoutError(err)) {
+    return `Tempo limite ou falha de conexão ao ${contextLabel}. Verifique sua internet e tente novamente. Se usar bloqueador de anúncios ou escudos do navegador (ex.: Brave), libere firestore.googleapis.com.`;
+  }
+  if ((err as any)?.message && typeof (err as any).message === 'string' && (err as any).message.trim()) {
+    return (err as any).message;
+  }
+  return `Não foi possível ${contextLabel} no momento. Tente novamente.`;
+}
+
+export function friendlyFirestorePublishError(err: unknown): string {
+  if (isQuotaExceededError(err)) {
+    return 'O limite diário do banco de dados foi atingido. Aguarde a renovação da cota para publicar o link.';
+  }
+  if (isPermissionDeniedError(err)) {
+    return 'Permissão negada ao publicar link. Confirme se seu Plano Business está ativo e verifique as regras de acesso.';
+  }
+  if (isNetworkOrTimeoutError(err)) {
+    return 'Tempo limite ou falha de conexão ao publicar o link. Verifique sua internet e tente novamente. Se usar bloqueador de anúncios ou escudos do navegador (ex.: Brave), libere firestore.googleapis.com.';
+  }
+  if ((err as any)?.message && typeof (err as any).message === 'string' && (err as any).message.trim()) {
     return (err as any).message;
   }
   return 'Não foi possível salvar e publicar o link no momento.';
+}
+
+function canonicalizeForHash(val: unknown): unknown {
+  if (val === null || val === undefined) return null;
+  if (Array.isArray(val)) {
+    return val.map((item) => canonicalizeForHash(item));
+  }
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    const keys = Object.keys(val as Record<string, unknown>).sort();
+    for (const k of keys) {
+      if (k === 'updatedAt' || k === 'updatedAtMs') continue;
+      const v = (val as Record<string, unknown>)[k];
+      if (v === undefined) continue;
+      out[k] = canonicalizeForHash(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function computeContentHash(payload: Record<string, any>): string {
+  const canonical = JSON.stringify(canonicalizeForHash(payload));
+  // Dual 32-bit FNV-1a style hash + length fallback when Web Crypto is unavailable
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < canonical.length; i++) {
+    const c = canonical.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + ((i & 0xff) << 1);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `fnv:${canonical.length}:${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}`;
+}
+
+async function computeContentHashSha256(payload: Record<string, any>): Promise<string> {
+  const canonical = JSON.stringify(canonicalizeForHash(payload));
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const encoded = new TextEncoder().encode(canonical);
+      const digest = await crypto.subtle.digest('SHA-256', encoded);
+      const bytes = new Uint8Array(digest);
+      let hex = '';
+      for (let i = 0; i < bytes.length; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return hex;
+    }
+  } catch {
+    // Fallback below if crypto.subtle is blocked/unavailable
+  }
+  return computeContentHash(payload);
+}
+
+function safeReadLocalStorage(key: string): string {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) || '' : '';
+  } catch {
+    return '';
+  }
+}
+
+function safeWriteLocalStorage(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function safeRemoveLocalStorage(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // ignore storage errors
+  }
 }
 
 function parseFirestoreMillis(val: unknown): number {
@@ -211,6 +351,430 @@ export type PublicMirrorSyncResult =
 
 export class MarqeiService {
   private static mirrorSyncChains = new Map<string, Promise<unknown>>();
+  private static mirrorHashCache = new Map<string, string>();
+  private static profileSigCache = new Map<string, string>();
+  private static serverTombstoneIdsByUser = new Map<string, Set<string>>();
+  private static serverTombstonesLoadedUsers = new Set<string>();
+  private static tombstonesLoadInFlight = new Map<string, Promise<void>>();
+  private static subscriptionEnsureInFlight = new Map<string, Promise<SubscriptionData | null>>();
+  private static fullReconcileInFlight = new Map<string, Promise<FullReconcileResult>>();
+  private static appConfigSeedAttempted = false;
+
+  public static clearSessionCaches(userId?: string): void {
+    if (userId) {
+      this.profileSigCache.delete(userId);
+      this.serverTombstoneIdsByUser.delete(userId);
+      this.serverTombstonesLoadedUsers.delete(userId);
+      this.tombstonesLoadInFlight.delete(userId);
+      this.subscriptionEnsureInFlight.delete(userId);
+      this.fullReconcileInFlight.delete(userId);
+      for (const k of Array.from(this.mirrorHashCache.keys())) {
+        if (k.startsWith(`${userId}::`)) {
+          this.mirrorHashCache.delete(k);
+        }
+      }
+      return;
+    }
+    this.mirrorHashCache.clear();
+    this.profileSigCache.clear();
+    this.serverTombstoneIdsByUser.clear();
+    this.serverTombstonesLoadedUsers.clear();
+    this.tombstonesLoadInFlight.clear();
+    this.subscriptionEnsureInFlight.clear();
+    this.fullReconcileInFlight.clear();
+    this.appConfigSeedAttempted = false;
+  }
+
+  private static getLastFullSyncStorageKey(userId: string): string {
+    return `last_full_sync_${userId}`;
+  }
+
+  private static getMirrorKeyStorageKey(userId: string): string {
+    return `mirror_key_${userId}`;
+  }
+
+  private static getMirrorHashStorageKey(userId: string): string {
+    return `mirror_hash_${userId}`;
+  }
+
+  private static getStaffMemberStorageKey(userId: string, email: string): string {
+    return `staff_member_${userId}_${email.trim().toLowerCase()}`;
+  }
+
+  private static listStoredStaffMemberEmails(userId: string): string[] {
+    const prefix = `staff_member_${userId}_`;
+    const emails: string[] = [];
+    try {
+      if (typeof localStorage === 'undefined') return emails;
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          emails.push(key.slice(prefix.length));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return emails;
+  }
+
+  private static clearMirrorHashCache(userId: string, slug?: string): void {
+    if (slug) {
+      this.mirrorHashCache.delete(`${userId}::${slug}`);
+    } else {
+      for (const k of Array.from(this.mirrorHashCache.keys())) {
+        if (k.startsWith(`${userId}::`)) {
+          this.mirrorHashCache.delete(k);
+        }
+      }
+    }
+    safeRemoveLocalStorage(this.getMirrorKeyStorageKey(userId));
+    safeRemoveLocalStorage(this.getMirrorHashStorageKey(userId));
+  }
+
+  public static async fullReconcile(
+    userId: string,
+    options?: { force?: boolean }
+  ): Promise<FullReconcileResult> {
+    if (!userId || userId === KAROL_PROTECTED_UID) {
+      return { skipped: true, lastFullSyncAt: 0 };
+    }
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) {
+      return { skipped: true, lastFullSyncAt: 0 };
+    }
+
+    const force = Boolean(options?.force);
+    const storageKey = this.getLastFullSyncStorageKey(userId);
+    const lastFull = Number(safeReadLocalStorage(storageKey)) || 0;
+    const now = Date.now();
+
+    if (!force && lastFull > 0 && now - lastFull < FULL_SYNC_INTERVAL_MS) {
+      return { skipped: true, lastFullSyncAt: lastFull };
+    }
+
+    const existing = this.fullReconcileInFlight.get(userId);
+    if (existing && !force) {
+      return existing;
+    }
+
+    const run = (async (): Promise<FullReconcileResult> => {
+      try {
+        const [
+          apptsSnap,
+          clientsSnap,
+          servicesSnap,
+          txSnap,
+          productsSnap,
+          blockedSnap,
+          profsSnap,
+          tombstonesSnap,
+          settingsSnap1
+        ] = await withTimeout(
+          Promise.all([
+            getDocsFromServer(collection(db, 'users', userId, 'appointments')),
+            getDocsFromServer(collection(db, 'users', userId, 'clients')),
+            getDocsFromServer(collection(db, 'users', userId, 'services')),
+            getDocsFromServer(collection(db, 'users', userId, 'transactions')),
+            getDocsFromServer(collection(db, 'users', userId, 'products')),
+            getDocsFromServer(collection(db, 'users', userId, 'blocked_times')),
+            getDocsFromServer(collection(db, 'users', userId, 'professionals')),
+            getDocsFromServer(collection(db, 'users', userId, 'tombstones')),
+            getDocFromServer(doc(db, 'users', userId, 'settings', '1'))
+          ]),
+          15000,
+          'Tempo limite excedido ao sincronizar dados com o servidor.'
+        );
+
+        let rawSettings: Record<string, any> | null = settingsSnap1.exists()
+          ? (settingsSnap1.data() as Record<string, any>)
+          : null;
+        if (!rawSettings) {
+          try {
+            const legacySnap = await withTimeout(
+              getDocFromServer(doc(db, 'users', userId, 'settings', 'business')),
+              8000,
+              ''
+            );
+            if (legacySnap.exists()) {
+              rawSettings = legacySnap.data() as Record<string, any>;
+            }
+          } catch {
+            // ignore missing legacy doc
+          }
+        }
+
+        const tombstoneIds = new Set<string>();
+        tombstonesSnap.forEach((d) => tombstoneIds.add(d.id));
+        this.serverTombstoneIdsByUser.set(userId, tombstoneIds);
+        this.serverTombstonesLoadedUsers.add(userId);
+
+        const appointments: Appointment[] = [];
+        apptsSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+          const updatedAt = parseFirestoreMillis(raw.updatedAt) || createdAt;
+          const servicesJson = extractServicesJsonFromDoc(raw);
+          const productsJson = extractProductsJsonFromDoc(raw);
+          const productsTotal =
+            raw.productsTotal !== undefined && raw.productsTotal !== null
+              ? Math.max(0, Number(raw.productsTotal) || 0)
+              : resolveAppointmentProductsTotal({ productsJson });
+          appointments.push({
+            id: docSnap.id,
+            clientId: String(raw.clientId || ''),
+            clientNameSnapshot: String(raw.clientNameSnapshot || raw.clientName || ''),
+            clientName: String(raw.clientName || raw.clientNameSnapshot || ''),
+            clientPhone: String(raw.clientPhone || ''),
+            service: String(raw.service || raw.serviceName || ''),
+            servicesJson,
+            productsJson,
+            productsTotal,
+            stockDeducted: Boolean(raw.stockDeducted),
+            date: String(raw.date || ''),
+            time: String(raw.time || '09:00'),
+            duration: Number(raw.duration ?? raw.durationMinutes ?? 30) || 30,
+            value: Number(raw.value ?? raw.price ?? 0) || 0,
+            paidValue: Number(raw.paidValue ?? 0) || 0,
+            status: (raw.status as Appointment['status']) || 'agendado',
+            paymentStatus: (raw.paymentStatus as Appointment['paymentStatus']) || 'pendente',
+            notes: String(raw.notes || ''),
+            transId: raw.transId ? String(raw.transId) : '',
+            paidAt: parseFirestoreMillis(raw.paidAt),
+            paymentMethod: raw.paymentMethod || undefined,
+            recurringFrom: raw.recurringFrom ? String(raw.recurringFrom) : '',
+            ownerUid: String(raw.ownerUid || userId),
+            createdAt,
+            updatedAt,
+            professionalId: raw.professionalId ? String(raw.professionalId) : null,
+            professionalNameSnapshot: String(raw.professionalNameSnapshot || ''),
+            commissionPercent:
+              raw.commissionPercent !== undefined && raw.commissionPercent !== null
+                ? Number(raw.commissionPercent)
+                : null
+          });
+        });
+        appointments.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+        const clients: Client[] = [];
+        clientsSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+          const archivedAtMs = parseFirestoreMillis(raw.archivedAt);
+          clients.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            phone: String(raw.phone || ''),
+            type: (raw.type as Client['type']) || 'novo',
+            notes: String(raw.notes || ''),
+            customSince: raw.customSince ? String(raw.customSince) : undefined,
+            customLastVisit: raw.customLastVisit ? String(raw.customLastVisit) : undefined,
+            birthday: raw.birthday ? String(raw.birthday) : undefined,
+            archived: Boolean(raw.archived),
+            archivedAt: archivedAtMs > 0 ? archivedAtMs : null,
+            ownerUid: String(raw.ownerUid || userId),
+            createdAt,
+            updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt
+          });
+        });
+        clients.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+
+        const services: ServiceItem[] = [];
+        servicesSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const dur = Number(raw.durationMinutes ?? raw.duration ?? 30) || 30;
+          services.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            price: Number(raw.price) || 0,
+            durationMinutes: dur,
+            duration: dur,
+            description: String(raw.description || ''),
+            category: String(raw.category || ''),
+            photoBase64: String(raw.photoBase64 || ''),
+            ownerUid: String(raw.ownerUid || userId),
+            updatedAt: parseFirestoreMillis(raw.updatedAt)
+          });
+        });
+        services.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+
+        const transactions: Transaction[] = [];
+        txSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+          const isoDate = normalizeDateIso(raw.date, createdAt);
+          const desc = String(raw.desc || raw.title || (raw.type === 'saida' ? 'Saída' : 'Entrada'));
+          const snapshotName = String(raw.clientNameSnapshot || raw.clientName || '');
+          transactions.push({
+            id: docSnap.id,
+            type: raw.type === 'saida' ? 'saida' : 'entrada',
+            desc,
+            value: Number(raw.value) || 0,
+            date: isoDate,
+            clientId: raw.clientId ? String(raw.clientId) : null,
+            paymentMethod: raw.paymentMethod || null,
+            appointmentId: raw.appointmentId ? String(raw.appointmentId) : null,
+            auto: Boolean(raw.auto),
+            createdAt,
+            ownerUid: String(raw.ownerUid || userId),
+            clientNameSnapshot: snapshotName,
+            title: raw.title,
+            clientName: raw.clientName,
+            dateStr: raw.dateStr
+          });
+        });
+        transactions.sort((a, b) => {
+          const dCmp = (b.date || '').localeCompare(a.date || '');
+          if (dCmp !== 0) return dCmp;
+          return (b.createdAt || 0) - (a.createdAt || 0);
+        });
+
+        const products: Product[] = [];
+        productsSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          products.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            qty: Number(raw.qty) || 0,
+            minQty: Number(raw.minQty ?? 1) || 0,
+            cost: Number(raw.cost) || 0,
+            price: Number(raw.price) || 0,
+            forSale: Boolean(raw.forSale),
+            category: String(raw.category || ''),
+            description: String(raw.description || ''),
+            showInBooking: raw.showInBooking !== undefined ? Boolean(raw.showInBooking) : true,
+            photoBase64: String(raw.photoBase64 || ''),
+            updatedAt: parseFirestoreMillis(raw.updatedAt),
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+        products.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+
+        const blockedTimes: BlockedTime[] = [];
+        blockedSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+          blockedTimes.push({
+            id: docSnap.id,
+            date: String(raw.date || ''),
+            startTime: String(raw.startTime || raw.start || '12:00'),
+            endTime: String(raw.endTime || raw.end || '13:00'),
+            reason: String(raw.reason || 'Horário bloqueado'),
+            createdAt,
+            updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt,
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+
+        const professionals: Professional[] = [];
+        profsSnap.forEach((docSnap) => {
+          const raw = docSnap.data() as Record<string, any>;
+          const createdAt = parseFirestoreMillis(raw.createdAt) || Date.now();
+          professionals.push({
+            id: docSnap.id,
+            name: String(raw.name || ''),
+            specialty: String(raw.specialty || ''),
+            phone: String(raw.phone || ''),
+            email: String(raw.email || '').trim().toLowerCase(),
+            colorHex: String(raw.colorHex || '#FF6B00'),
+            commissionPercent: Math.min(100, Math.max(0, Number(raw.commissionPercent) || 0)),
+            active: raw.active !== undefined ? Boolean(raw.active) : true,
+            availableOnline: raw.availableOnline !== undefined ? Boolean(raw.availableOnline) : true,
+            photoBase64: String(raw.photoBase64 || ''),
+            createdAt,
+            updatedAt: parseFirestoreMillis(raw.updatedAt) || createdAt,
+            ownerUid: String(raw.ownerUid || userId)
+          });
+        });
+        professionals.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+
+        const settings: BusinessSettings | null = rawSettings
+          ? {
+              id: 1,
+              businessName: String(rawSettings.businessName || rawSettings.companyName || 'Meu Negócio'),
+              businessSubtitle: String(rawSettings.businessSubtitle || rawSettings.subtitle || 'Você está no seu painel de clientes'),
+              notificationsEnabled: rawSettings.notificationsEnabled ?? true,
+              reminderMinutesBefore: Number(rawSettings.reminderMinutesBefore ?? 30) || 30,
+              notifyUpcomingReminder: rawSettings.notifyUpcomingReminder ?? true,
+              notifyCancelledAppointments: rawSettings.notifyCancelledAppointments ?? true,
+              notifyClientArrived: rawSettings.notifyClientArrived ?? true,
+              notifyClientBirthday: rawSettings.notifyClientBirthday ?? true,
+              notifyNewClient: rawSettings.notifyNewClient ?? true,
+              notifyOnlineBookingRequest: rawSettings.notifyOnlineBookingRequest ?? true,
+              businessLogoBase64: String(rawSettings.businessLogoBase64 || ''),
+              primaryColorHex: normalizeOptionalHexColor(rawSettings.primaryColorHex),
+              secondaryColorHex: normalizeOptionalHexColor(rawSettings.secondaryColorHex),
+              backgroundColorHex: normalizeOptionalHexColor(rawSettings.backgroundColorHex),
+              coverPhotoBase64: String(rawSettings.coverPhotoBase64 || ''),
+              businessAddress: String(rawSettings.businessAddress || ''),
+              businessWhatsapp: String(rawSettings.businessWhatsapp || ''),
+              businessInstagram: String(rawSettings.businessInstagram || ''),
+              galleryPhotosJson: String(rawSettings.galleryPhotosJson || ''),
+              ownerUid: String(rawSettings.ownerUid || userId),
+              updatedAt: parseFirestoreMillis(rawSettings.updatedAt),
+              onlineBookingEnabled: Boolean(rawSettings.onlineBookingEnabled),
+              autoConfirmOnlineBooking: Boolean(rawSettings.autoConfirmOnlineBooking),
+              bookingSlug: String(rawSettings.bookingSlug || ''),
+              bookingWorkingDays: String(rawSettings.bookingWorkingDays || '1,2,3,4,5,6'),
+              bookingStartHour: String(rawSettings.bookingStartHour || '08:00'),
+              bookingEndHour: String(rawSettings.bookingEndHour || '19:00'),
+              bookingDayHoursJson: String(rawSettings.bookingDayHoursJson || ''),
+              bookingSlotStepMinutes: Math.min(120, Math.max(15, Number(rawSettings.bookingSlotStepMinutes ?? 30) || 30)),
+              bookingMinAdvanceHours: Math.min(168, Math.max(0, Number(rawSettings.bookingMinAdvanceHours ?? 2) || 2)),
+              bookingMaxDaysAhead: Math.min(90, Math.max(1, Number(rawSettings.bookingMaxDaysAhead ?? 30) || 30)),
+              bookingBaseUrl: String(rawSettings.bookingBaseUrl || ''),
+              onboardingWelcomeSeen: Boolean(rawSettings.onboardingWelcomeSeen),
+              onboardingStatus:
+                rawSettings.onboardingStatus === 'in_progress' ||
+                rawSettings.onboardingStatus === 'deferred' ||
+                rawSettings.onboardingStatus === 'completed'
+                  ? rawSettings.onboardingStatus
+                  : 'not_started',
+              onboardingStep: Math.max(0, Number(rawSettings.onboardingStep ?? 0) || 0),
+              bookingLinkShared: Boolean(rawSettings.bookingLinkShared),
+              tourStatus:
+                rawSettings.tourStatus === 'in_progress' ||
+                rawSettings.tourStatus === 'skipped' ||
+                rawSettings.tourStatus === 'completed'
+                  ? rawSettings.tourStatus
+                  : 'not_started',
+              tourStepIndex: Math.max(0, Number(rawSettings.tourStepIndex ?? 0) || 0),
+              checklistDismissed: Boolean(rawSettings.checklistDismissed)
+            }
+          : null;
+
+        const completedAt = Date.now();
+        safeWriteLocalStorage(storageKey, String(completedAt));
+        return {
+          skipped: false,
+          lastFullSyncAt: completedAt,
+          data: {
+            appointments,
+            clients,
+            services,
+            transactions,
+            products,
+            blockedTimes,
+            professionals,
+            settings
+          }
+        };
+      } catch (e) {
+        if (force) {
+          throw new Error(friendlyFirestoreError(e, 'sincronizar os dados com o servidor'));
+        }
+        console.warn('Reconciliação completa falhou (mantendo listeners em tempo real):', e);
+        return { skipped: true, lastFullSyncAt: lastFull };
+      } finally {
+        this.fullReconcileInFlight.delete(userId);
+      }
+    })();
+
+    if (!force) {
+      this.fullReconcileInFlight.set(userId, run);
+    }
+    return run;
+  }
 
   private static enqueueMirrorSync<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
     const prev = this.mirrorSyncChains.get(lockKey) ?? Promise.resolve();
@@ -340,7 +904,7 @@ export class MarqeiService {
   // ==================== APPOINTMENTS ====================
   public static subscribeToAppointments(
     userId: string,
-    onData: (appointments: Appointment[]) => void,
+    onData: (appointments: Appointment[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -398,7 +962,10 @@ export class MarqeiService {
             list.push(appt);
           });
           list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar agendamentos:', err);
@@ -503,7 +1070,15 @@ export class MarqeiService {
       if (record.paymentMethod) {
         firestorePayload.paymentMethod = record.paymentMethod;
       }
-      await setDoc(doc(db, 'users', userId, 'appointments', id), firestorePayload, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'appointments', id), firestorePayload, { merge: true }),
+          15000,
+          'Tempo limite excedido ao salvar agendamento.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o agendamento'));
+      }
       await this.clearTombstone(userId, id);
     }
 
@@ -540,7 +1115,15 @@ export class MarqeiService {
       Object.keys(payload).forEach((k) => {
         if (payload[k] === undefined) delete payload[k];
       });
-      await setDoc(doc(db, 'users', userId, 'appointments', appointmentId), payload, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'appointments', appointmentId), payload, { merge: true }),
+          15000,
+          'Tempo limite excedido ao atualizar agendamento.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'atualizar o agendamento'));
+      }
     }
   }
 
@@ -551,7 +1134,7 @@ export class MarqeiService {
   // ==================== CLIENTS ====================
   public static subscribeToClients(
     userId: string,
-    onData: (clients: Client[]) => void,
+    onData: (clients: Client[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -584,7 +1167,10 @@ export class MarqeiService {
             });
           });
           list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar clientes:', err);
@@ -599,7 +1185,11 @@ export class MarqeiService {
 
   public static async saveClient(
     userId: string,
-    clientData: Omit<Client, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number }
+    clientData: Omit<Client, 'id' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+      createdAt?: number;
+      previousName?: string;
+    }
   ): Promise<Client> {
     const now = Date.now();
     const id = clientData.id || this.generateUUID();
@@ -641,9 +1231,23 @@ export class MarqeiService {
         updatedAt: client.updatedAt,
         ownerUid: userId
       };
-      await setDoc(doc(db, 'users', userId, 'clients', id), payload, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'clients', id), payload, { merge: true }),
+          15000,
+          'Tempo limite excedido ao salvar cliente.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o cliente'));
+      }
       await this.clearTombstone(userId, id);
-      if (clientData.id && client.name) {
+      const prevNameTrimmed = (clientData.previousName ?? '').trim();
+      const shouldPropagate =
+        Boolean(clientData.id) &&
+        Boolean(client.name) &&
+        clientData.previousName !== undefined &&
+        prevNameTrimmed !== client.name;
+      if (shouldPropagate) {
         await this.propagateClientNameSnapshot(userId, id, client.name);
       }
     }
@@ -663,12 +1267,20 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
       const now = Date.now();
-      await updateDoc(doc(db, 'users', userId, 'clients', clientId), {
-        archived,
-        archivedAt: archived ? now : null,
-        updatedAt: now,
-        ownerUid: userId
-      });
+      try {
+        await withTimeout(
+          updateDoc(doc(db, 'users', userId, 'clients', clientId), {
+            archived,
+            archivedAt: archived ? now : null,
+            updatedAt: now,
+            ownerUid: userId
+          }),
+          15000,
+          'Tempo limite excedido ao atualizar cliente.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'atualizar o cliente'));
+      }
     }
   }
 
@@ -718,7 +1330,7 @@ export class MarqeiService {
   // ==================== SERVICES ====================
   public static subscribeToServices(
     userId: string,
-    onData: (services: ServiceItem[]) => void,
+    onData: (services: ServiceItem[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -747,7 +1359,10 @@ export class MarqeiService {
             });
           });
           list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar serviços:', err);
@@ -793,21 +1408,29 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
-      await setDoc(
-        doc(db, 'users', userId, 'services', id),
-        {
-          id: item.id,
-          name: item.name,
-          price: item.price,
-          durationMinutes: item.durationMinutes,
-          description: item.description || '',
-          category: item.category || '',
-          photoBase64: item.photoBase64 || '',
-          ownerUid: userId,
-          updatedAt: now
-        },
-        { merge: true }
-      );
+      try {
+        await withTimeout(
+          setDoc(
+            doc(db, 'users', userId, 'services', id),
+            {
+              id: item.id,
+              name: item.name,
+              price: item.price,
+              durationMinutes: item.durationMinutes,
+              description: item.description || '',
+              category: item.category || '',
+              photoBase64: item.photoBase64 || '',
+              ownerUid: userId,
+              updatedAt: now
+            },
+            { merge: true }
+          ),
+          15000,
+          'Tempo limite excedido ao salvar serviço.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o serviço'));
+      }
       await this.clearTombstone(userId, id);
     }
 
@@ -830,7 +1453,7 @@ export class MarqeiService {
   // ==================== TRANSACTIONS ====================
   public static subscribeToTransactions(
     userId: string,
-    onData: (transactions: Transaction[]) => void,
+    onData: (transactions: Transaction[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -871,7 +1494,10 @@ export class MarqeiService {
             if (dCmp !== 0) return dCmp;
             return (b.createdAt || 0) - (a.createdAt || 0);
           });
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar transações financeiras:', err);
@@ -909,24 +1535,32 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
-      await setDoc(
-        doc(db, 'users', userId, 'transactions', id),
-        {
-          id: record.id,
-          type: record.type,
-          desc: record.desc,
-          value: record.value,
-          date: record.date,
-          clientId: record.clientId,
-          paymentMethod: record.paymentMethod,
-          appointmentId: record.appointmentId,
-          auto: record.auto,
-          createdAt: record.createdAt,
-          ownerUid: userId,
-          clientNameSnapshot: record.clientNameSnapshot
-        },
-        { merge: true }
-      );
+      try {
+        await withTimeout(
+          setDoc(
+            doc(db, 'users', userId, 'transactions', id),
+            {
+              id: record.id,
+              type: record.type,
+              desc: record.desc,
+              value: record.value,
+              date: record.date,
+              clientId: record.clientId,
+              paymentMethod: record.paymentMethod,
+              appointmentId: record.appointmentId,
+              auto: record.auto,
+              createdAt: record.createdAt,
+              ownerUid: userId,
+              clientNameSnapshot: record.clientNameSnapshot
+            },
+            { merge: true }
+          ),
+          15000,
+          'Tempo limite excedido ao salvar lançamento.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o lançamento'));
+      }
       await this.clearTombstone(userId, id);
     }
 
@@ -945,37 +1579,52 @@ export class MarqeiService {
   }
 
   // ==================== PRODUCTS (ESTOQUE & VITRINE) ====================
-  public static subscribeToProducts(userId: string, onData: (products: Product[]) => void) {
+  public static subscribeToProducts(
+    userId: string,
+    onData: (products: Product[], meta?: SnapshotMeta) => void,
+    onError?: (error: unknown) => void
+  ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
     try {
       const collRef = collection(db, 'users', userId, 'products');
-      return onSnapshot(collRef, (snapshot) => {
-        const list: Product[] = [];
-        snapshot.forEach((docSnap) => {
-          const raw = docSnap.data() as Record<string, any>;
-          list.push({
-            id: docSnap.id,
-            name: String(raw.name || ''),
-            qty: Number(raw.qty) || 0,
-            minQty: Number(raw.minQty ?? 1) || 0,
-            cost: Number(raw.cost) || 0,
-            price: Number(raw.price) || 0,
-            forSale: Boolean(raw.forSale),
-            category: String(raw.category || ''),
-            description: String(raw.description || ''),
-            showInBooking: raw.showInBooking !== undefined ? Boolean(raw.showInBooking) : true,
-            photoBase64: String(raw.photoBase64 || ''),
-            updatedAt: parseFirestoreMillis(raw.updatedAt),
-            ownerUid: String(raw.ownerUid || userId)
+      return onSnapshot(
+        collRef,
+        (snapshot) => {
+          const list: Product[] = [];
+          snapshot.forEach((docSnap) => {
+            const raw = docSnap.data() as Record<string, any>;
+            list.push({
+              id: docSnap.id,
+              name: String(raw.name || ''),
+              qty: Number(raw.qty) || 0,
+              minQty: Number(raw.minQty ?? 1) || 0,
+              cost: Number(raw.cost) || 0,
+              price: Number(raw.price) || 0,
+              forSale: Boolean(raw.forSale),
+              category: String(raw.category || ''),
+              description: String(raw.description || ''),
+              showInBooking: raw.showInBooking !== undefined ? Boolean(raw.showInBooking) : true,
+              photoBase64: String(raw.photoBase64 || ''),
+              updatedAt: parseFirestoreMillis(raw.updatedAt),
+              ownerUid: String(raw.ownerUid || userId)
+            });
           });
-        });
-        list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-        onData(list);
-      });
+          list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
+        },
+        (err) => {
+          console.warn('Erro ao escutar produtos:', err);
+          if (onError) onError(err);
+        }
+      );
     } catch (e) {
       console.warn('Erro ao escutar produtos:', e);
+      if (onError) onError(e);
       return () => {};
     }
   }
@@ -1006,7 +1655,15 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
-      await setDoc(doc(db, 'users', userId, 'products', id), record, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'products', id), record, { merge: true }),
+          15000,
+          'Tempo limite excedido ao salvar produto.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o produto'));
+      }
       await this.clearTombstone(userId, id);
     }
 
@@ -1020,7 +1677,7 @@ export class MarqeiService {
   // ==================== BLOCKED TIMES ====================
   public static subscribeToBlockedTimes(
     userId: string,
-    onData: (blockedTimes: BlockedTime[]) => void,
+    onData: (blockedTimes: BlockedTime[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -1046,7 +1703,10 @@ export class MarqeiService {
               ownerUid: String(raw.ownerUid || userId)
             });
           });
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar bloqueios:', err);
@@ -1081,7 +1741,15 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
-      await setDoc(doc(db, 'users', userId, 'blocked_times', id), record, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'blocked_times', id), record, { merge: true }),
+          15000,
+          'Tempo limite excedido ao bloquear horário.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'bloquear o horário'));
+      }
       await this.clearTombstone(userId, id);
     }
 
@@ -1095,7 +1763,7 @@ export class MarqeiService {
   // ==================== SETTINGS (Mobile usa /settings/1) ====================
   public static subscribeToSettings(
     userId: string,
-    onData: (settings: BusinessSettings) => void,
+    onData: (settings: BusinessSettings, meta?: SnapshotMeta) => void,
     onInitialLoaded?: () => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -1176,7 +1844,10 @@ export class MarqeiService {
           resolvedPrimary = true;
           if (snap.exists()) {
             hasPrimary = true;
-            onData(mapSettings(snap.data() as Record<string, any>));
+            onData(mapSettings(snap.data() as Record<string, any>), {
+              fromCache: Boolean(snap.metadata?.fromCache),
+              hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites)
+            });
             onInitialLoaded?.();
           } else {
             notifyLoaded();
@@ -1193,7 +1864,10 @@ export class MarqeiService {
         (snap) => {
           resolvedLegacy = true;
           if (!hasPrimary && snap.exists()) {
-            onData(mapSettings(snap.data() as Record<string, any>));
+            onData(mapSettings(snap.data() as Record<string, any>), {
+              fromCache: Boolean(snap.metadata?.fromCache),
+              hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites)
+            });
             onInitialLoaded?.();
           } else {
             notifyLoaded();
@@ -1253,6 +1927,9 @@ export class MarqeiService {
         'Tempo limite excedido ao salvar configurações.'
       );
     } catch (e) {
+      if (isQuotaExceededError(e)) {
+        throw new Error(friendlyFirestoreError(e, 'salvar as configurações'));
+      }
       if (isPermissionDeniedError(e)) {
         const detail = await this.diagnosePublishPermissionDenied(
           userId,
@@ -1261,14 +1938,14 @@ export class MarqeiService {
         );
         throw new Error(detail);
       }
-      throw new Error(friendlyFirestorePublishError(e));
+      throw new Error(friendlyFirestoreError(e, 'salvar as configurações'));
     }
   }
 
   // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
   public static subscribeToProfessionals(
     userId: string,
-    onData: (professionals: Professional[]) => void,
+    onData: (professionals: Professional[], meta?: SnapshotMeta) => void,
     onError?: (error: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
@@ -1300,7 +1977,10 @@ export class MarqeiService {
             });
           });
           list.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar profissionais:', err);
@@ -1346,7 +2026,15 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
-      await setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true });
+      try {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true }),
+          15000,
+          'Tempo limite excedido ao salvar profissional.'
+        );
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'salvar o profissional'));
+      }
       await this.clearTombstone(userId, id);
       await this.syncStaffAccessForProfessional(
         userId,
@@ -1374,7 +2062,11 @@ export class MarqeiService {
     prof: Professional,
     businessName: string,
     hasBusinessAccess: boolean,
-    oldEmail?: string
+    oldEmail?: string,
+    prefetched?: {
+      accessDocs?: Map<string, DocumentSnapshot>;
+      memberDocs?: Map<string, DocumentSnapshot>;
+    }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
@@ -1385,63 +2077,159 @@ export class MarqeiService {
     const cleanOldEmail = (oldEmail || '').trim().toLowerCase();
 
     try {
-      let remoteOldEmail = '';
-      try {
-        const existingSnap = await getDoc(doc(db, 'staff_access', accessDocId));
-        if (existingSnap.exists()) {
-          remoteOldEmail = String(existingSnap.data()?.staffEmail || '').trim().toLowerCase();
-        }
-      } catch {
-        // ignore read error
-      }
+      const isLinkActive = Boolean(prof.active) && hasBusinessAccess;
+      const resolvedBiz = (businessName || 'Meu Negócio').trim().slice(0, 100) || 'Meu Negócio';
+      const resolvedProfName = (prof.name || 'Profissional').trim().slice(0, 100) || 'Profissional';
+      const resolvedEmail = cleanNewEmail.slice(0, 160);
+      const resolvedColor = (prof.colorHex || '#FF6B00').trim().slice(0, 20) || '#FF6B00';
+      const resolvedCommission = Math.min(100, Math.max(0, Number(prof.commissionPercent) || 0));
+
+      const desiredStateJson = resolvedEmail
+        ? JSON.stringify({
+            ownerUid: userId,
+            professionalId: prof.id,
+            professionalName: resolvedProfName,
+            businessName: resolvedBiz,
+            staffEmail: resolvedEmail,
+            colorHex: resolvedColor,
+            commissionPercent: resolvedCommission,
+            active: isLinkActive
+          })
+        : '';
 
       if (cleanOldEmail && cleanOldEmail !== cleanNewEmail) {
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, cleanOldEmail));
+      }
+
+      // Se não há prefetched, não mudou o e-mail e o estado desejado é idêntico ao salvo localmente, evita leitura/gravação
+      if (
+        resolvedEmail &&
+        !prefetched &&
+        (!cleanOldEmail || cleanOldEmail === cleanNewEmail) &&
+        safeReadLocalStorage(this.getStaffMemberStorageKey(userId, resolvedEmail)) === desiredStateJson
+      ) {
+        return;
+      }
+
+      let existingAccessSnap: DocumentSnapshot | null =
+        prefetched?.accessDocs?.get(accessDocId) || null;
+      if (!existingAccessSnap && !prefetched?.accessDocs) {
         try {
-          await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanOldEmail));
+          existingAccessSnap = await getDoc(doc(db, 'staff_access', accessDocId));
         } catch {
-          // ignore
+          existingAccessSnap = null;
         }
       }
-      if (remoteOldEmail && remoteOldEmail !== cleanNewEmail) {
-        try {
-          await deleteDoc(doc(db, 'users', userId, 'staff_members', remoteOldEmail));
-        } catch {
-          // ignore
+      const existingAccessData = existingAccessSnap?.exists()
+        ? (existingAccessSnap.data() as Record<string, any>)
+        : null;
+      const remoteOldEmail = existingAccessData
+        ? String(existingAccessData.staffEmail || '').trim().toLowerCase()
+        : '';
+
+      if (cleanOldEmail && cleanOldEmail !== cleanNewEmail) {
+        const shouldDelOld =
+          !prefetched?.memberDocs || prefetched.memberDocs.has(cleanOldEmail);
+        if (shouldDelOld) {
+          try {
+            await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanOldEmail));
+          } catch {
+            // ignore
+          }
         }
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, cleanOldEmail));
+      }
+      if (remoteOldEmail && remoteOldEmail !== cleanNewEmail) {
+        const shouldDelRemote =
+          !prefetched?.memberDocs || prefetched.memberDocs.has(remoteOldEmail);
+        if (shouldDelRemote) {
+          try {
+            await deleteDoc(doc(db, 'users', userId, 'staff_members', remoteOldEmail));
+          } catch {
+            // ignore
+          }
+        }
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, remoteOldEmail));
       }
 
       if (!cleanNewEmail) {
-        try {
-          await deleteDoc(doc(db, 'staff_access', accessDocId));
-        } catch {
-          // ignore
+        if (existingAccessData) {
+          try {
+            await deleteDoc(doc(db, 'staff_access', accessDocId));
+          } catch {
+            // ignore
+          }
         }
         return;
       }
 
-      const isLinkActive = Boolean(prof.active) && hasBusinessAccess;
-      const resolvedBiz = (businessName || 'Meu Negócio').trim().slice(0, 100) || 'Meu Negócio';
       const now = Date.now();
+      const accessChanged =
+        !existingAccessData ||
+        String(existingAccessData.ownerUid || '') !== userId ||
+        String(existingAccessData.professionalId || '') !== prof.id ||
+        String(existingAccessData.professionalName || '') !== resolvedProfName ||
+        String(existingAccessData.businessName || '') !== resolvedBiz ||
+        String(existingAccessData.staffEmail || '').trim().toLowerCase() !== resolvedEmail ||
+        String(existingAccessData.colorHex || '') !== resolvedColor ||
+        Number(existingAccessData.commissionPercent ?? -1) !== resolvedCommission ||
+        Boolean(existingAccessData.active) !== isLinkActive;
 
-      await setDoc(doc(db, 'staff_access', accessDocId), {
-        ownerUid: userId,
-        professionalId: prof.id,
-        professionalName: (prof.name || 'Profissional').trim().slice(0, 100) || 'Profissional',
-        businessName: resolvedBiz,
-        staffEmail: cleanNewEmail.slice(0, 160),
-        colorHex: (prof.colorHex || '#FF6B00').trim().slice(0, 20) || '#FF6B00',
-        commissionPercent: Math.min(100, Math.max(0, Number(prof.commissionPercent) || 0)),
-        active: isLinkActive,
-        updatedAt: now
-      });
+      if (accessChanged) {
+        await withTimeout(
+          setDoc(doc(db, 'staff_access', accessDocId), {
+            ownerUid: userId,
+            professionalId: prof.id,
+            professionalName: resolvedProfName,
+            businessName: resolvedBiz,
+            staffEmail: resolvedEmail,
+            colorHex: resolvedColor,
+            commissionPercent: resolvedCommission,
+            active: isLinkActive,
+            updatedAt: now
+          }),
+          15000,
+          'Tempo limite excedido ao sincronizar acesso da equipe.'
+        );
+      }
 
-      await setDoc(doc(db, 'users', userId, 'staff_members', cleanNewEmail), {
-        professionalId: prof.id,
-        staffEmail: cleanNewEmail.slice(0, 160),
-        active: isLinkActive,
-        updatedAt: now
-      });
+      let existingMemberSnap: DocumentSnapshot | null =
+        prefetched?.memberDocs?.get(cleanNewEmail) || null;
+      if (!existingMemberSnap && !prefetched?.memberDocs) {
+        try {
+          existingMemberSnap = await getDoc(doc(db, 'users', userId, 'staff_members', cleanNewEmail));
+        } catch {
+          existingMemberSnap = null;
+        }
+      }
+      const existingMemberData = existingMemberSnap?.exists()
+        ? (existingMemberSnap.data() as Record<string, any>)
+        : null;
+
+      const memberChanged =
+        !existingMemberData ||
+        String(existingMemberData.professionalId || '') !== prof.id ||
+        String(existingMemberData.staffEmail || '').trim().toLowerCase() !== resolvedEmail ||
+        Boolean(existingMemberData.active) !== isLinkActive;
+
+      if (memberChanged) {
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'staff_members', cleanNewEmail), {
+            professionalId: prof.id,
+            staffEmail: resolvedEmail,
+            active: isLinkActive,
+            updatedAt: now
+          }),
+          15000,
+          'Tempo limite excedido ao sincronizar membro da equipe.'
+        );
+      }
+
+      safeWriteLocalStorage(this.getStaffMemberStorageKey(userId, resolvedEmail), desiredStateJson);
     } catch (e) {
+      if (cleanNewEmail) {
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, cleanNewEmail));
+      }
       console.warn('Erro ao sincronizar acesso da equipe:', e);
     }
   }
@@ -1450,7 +2238,8 @@ export class MarqeiService {
     userId: string,
     professionals: Professional[],
     businessName: string,
-    hasBusinessAccess: boolean
+    hasBusinessAccess: boolean,
+    options?: { force?: boolean }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
@@ -1467,12 +2256,57 @@ export class MarqeiService {
           .filter((p) => Boolean((p.email || '').trim()))
           .map((p) => p.id)
       );
+      const resolvedBiz = (businessName || 'Meu Negócio').trim().slice(0, 100) || 'Meu Negócio';
+      const storedEmails = this.listStoredStaffMemberEmails(userId);
+      const hasStaleStoredEmail = storedEmails.some((em) => !validEmails.has(em));
 
-      for (const prof of professionals) {
-        await this.syncStaffAccessForProfessional(userId, prof, businessName, hasBusinessAccess);
+      if (!options?.force && !hasStaleStoredEmail) {
+        let allMatchCache = true;
+        for (const prof of professionals) {
+          const cleanEmail = (prof.email || '').trim().toLowerCase().slice(0, 160);
+          if (!cleanEmail) continue;
+          const desiredStateJson = JSON.stringify({
+            ownerUid: userId,
+            professionalId: prof.id,
+            professionalName: (prof.name || 'Profissional').trim().slice(0, 100) || 'Profissional',
+            businessName: resolvedBiz,
+            staffEmail: cleanEmail,
+            colorHex: (prof.colorHex || '#FF6B00').trim().slice(0, 20) || '#FF6B00',
+            commissionPercent: Math.min(100, Math.max(0, Number(prof.commissionPercent) || 0)),
+            active: Boolean(prof.active) && hasBusinessAccess
+          });
+          if (safeReadLocalStorage(this.getStaffMemberStorageKey(userId, cleanEmail)) !== desiredStateJson) {
+            allMatchCache = false;
+            break;
+          }
+        }
+        if (allMatchCache) {
+          return;
+        }
       }
 
-      const existingMembers = await getDocs(collection(db, 'users', userId, 'staff_members'));
+      const [existingMembers, existingAccess] = await Promise.all([
+        getDocs(collection(db, 'users', userId, 'staff_members')),
+        getDocs(query(collection(db, 'staff_access'), where('ownerUid', '==', userId)))
+      ]);
+
+      const memberDocs = new Map<string, DocumentSnapshot>();
+      existingMembers.docs.forEach((d) => memberDocs.set(d.id, d));
+
+      const accessDocs = new Map<string, DocumentSnapshot>();
+      existingAccess.docs.forEach((d) => accessDocs.set(d.id, d));
+
+      for (const prof of professionals) {
+        await this.syncStaffAccessForProfessional(
+          userId,
+          prof,
+          businessName,
+          hasBusinessAccess,
+          undefined,
+          { accessDocs, memberDocs }
+        );
+      }
+
       for (const d of existingMembers.docs) {
         if (!validEmails.has(d.id)) {
           try {
@@ -1480,12 +2314,16 @@ export class MarqeiService {
           } catch {
             // ignore
           }
+          safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, d.id));
         }
       }
 
-      const existingAccess = await getDocs(
-        query(collection(db, 'staff_access'), where('ownerUid', '==', userId))
-      );
+      for (const em of storedEmails) {
+        if (!validEmails.has(em)) {
+          safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, em));
+        }
+      }
+
       for (const d of existingAccess.docs) {
         const pid = String(d.data()?.professionalId || '');
         if (!validProfIdsWithEmail.has(pid)) {
@@ -1493,6 +2331,10 @@ export class MarqeiService {
             await deleteDoc(d.ref);
           } catch {
             // ignore
+          }
+          const staleEmail = String(d.data()?.staffEmail || '').trim().toLowerCase();
+          if (staleEmail) {
+            safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, staleEmail));
           }
         }
       }
@@ -1532,14 +2374,18 @@ export class MarqeiService {
         } catch {
           // ignore
         }
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, remoteEmail));
       }
       const cleanKnown = (knownEmail || '').trim().toLowerCase();
-      if (cleanKnown && cleanKnown !== remoteEmail) {
-        try {
-          await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanKnown));
-        } catch {
-          // ignore
+      if (cleanKnown) {
+        if (cleanKnown !== remoteEmail) {
+          try {
+            await deleteDoc(doc(db, 'users', userId, 'staff_members', cleanKnown));
+          } catch {
+            // ignore
+          }
         }
+        safeRemoveLocalStorage(this.getStaffMemberStorageKey(userId, cleanKnown));
       }
     } catch (e) {
       console.warn('Erro ao limpar acesso de profissional:', e);
@@ -1783,7 +2629,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
-    options?: { throwOnError?: boolean; products?: Product[] }
+    options?: { throwOnError?: boolean; products?: Product[]; force?: boolean }
   ): Promise<PublicMirrorSyncResult> {
     if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
@@ -1970,12 +2816,37 @@ export class MarqeiService {
 
       fitPublicBookingPayloadToBudget(payload);
 
+      const contentHash = await computeContentHashSha256(payload);
+      const cacheKey = `${userId}::${cleanSlug}`;
+      const mirrorKeyStorageKey = this.getMirrorKeyStorageKey(userId);
+      const mirrorHashStorageKey = this.getMirrorHashStorageKey(userId);
+      const savedMirrorKey = safeReadLocalStorage(mirrorKeyStorageKey);
+      const savedMirrorHash = safeReadLocalStorage(mirrorHashStorageKey);
+      if (savedMirrorKey && savedMirrorKey !== cleanSlug) {
+        this.mirrorHashCache.delete(`${userId}::${savedMirrorKey}`);
+      }
+      const lastHash =
+        this.mirrorHashCache.get(cacheKey) ||
+        (savedMirrorKey === cleanSlug ? savedMirrorHash : '');
+
+      if (!options?.force && lastHash && lastHash === contentHash) {
+        this.mirrorHashCache.set(cacheKey, contentHash);
+        return 'skipped';
+      }
+
+      const rememberHash = () => {
+        this.mirrorHashCache.set(cacheKey, contentHash);
+        safeWriteLocalStorage(mirrorKeyStorageKey, cleanSlug);
+        safeWriteLocalStorage(mirrorHashStorageKey, contentHash);
+      };
+
       try {
         await withTimeout(
           setDoc(doc(db, 'public_booking', cleanSlug), payload),
           15000,
           'Tempo limite excedido ao publicar o link.'
         );
+        rememberHash();
         return 'full';
       } catch (e) {
         console.warn(
@@ -2025,6 +2896,7 @@ export class MarqeiService {
                 15000,
                 'Tempo limite excedido ao publicar o link.'
               );
+              rememberHash();
               return 'no-day-hours';
             } catch (compactErr) {
               finalError = compactErr;
@@ -2061,6 +2933,7 @@ export class MarqeiService {
                 15000,
                 'Tempo limite excedido ao publicar o link.'
               );
+              rememberHash();
               return 'colors-no-images';
             } catch (noImgErr) {
               finalError = noImgErr;
@@ -2092,14 +2965,19 @@ export class MarqeiService {
                 15000,
                 'Tempo limite excedido ao publicar o link.'
               );
+              rememberHash();
               return 'legacy-minimal';
             } catch (coreRetryErr) {
               finalError = coreRetryErr;
             }
           }
         }
+        this.clearMirrorHashCache(userId, cleanSlug);
         console.warn('Erro ao sincronizar espelho público de agendamento:', finalError);
         if (options?.throwOnError) {
+          if (isQuotaExceededError(finalError)) {
+            throw new Error(friendlyFirestorePublishError(finalError));
+          }
           if (isPermissionDeniedError(finalError)) {
             const detail = await this.diagnosePublishPermissionDenied(
               userId,
@@ -2124,7 +3002,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
-    options?: { throwOnError?: boolean; products?: Product[] }
+    options?: { throwOnError?: boolean; products?: Product[]; force?: boolean }
   ): Promise<PublicMirrorSyncResult> {
     if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const syncMode = await this.syncPublicBookingMirror(
@@ -2135,18 +3013,27 @@ export class MarqeiService {
       blockedTimes,
       professionals,
       pendingRequests,
-      { throwOnError: options?.throwOnError ?? true, products: options?.products }
+      {
+        throwOnError: options?.throwOnError ?? true,
+        products: options?.products,
+        force: options?.force ?? true
+      }
     );
     const cleanOld = sanitizeSlug(oldSlug);
     const cleanNew = sanitizeSlug(newSettings.bookingSlug || '');
     if (cleanOld && cleanOld !== cleanNew && isValidSlug(cleanOld)) {
+      this.mirrorHashCache.delete(`${userId}::${cleanOld}`);
+      if (safeReadLocalStorage(this.getMirrorKeyStorageKey(userId)) === cleanOld) {
+        safeRemoveLocalStorage(this.getMirrorKeyStorageKey(userId));
+        safeRemoveLocalStorage(this.getMirrorHashStorageKey(userId));
+      }
       const { db, isConfigured } = this.getDb();
       if (isConfigured && db) {
         await this.enqueueMirrorSync(userId, async () => {
           try {
             await withTimeout(
               deleteDoc(doc(db, 'public_booking', cleanOld)),
-              10000,
+              15000,
               'Tempo limite excedido ao remover link antigo.'
             );
           } catch (e) {
@@ -2357,7 +3244,7 @@ export class MarqeiService {
   public static subscribeToOnlineBookingRequests(
     userId: string,
     slug: string,
-    onData: (requests: OnlineBookingRequest[]) => void
+    onData: (requests: OnlineBookingRequest[], meta?: SnapshotMeta) => void
   ) {
     const cleanSlug = sanitizeSlug(slug || '');
     if (!isValidSlug(cleanSlug)) {
@@ -2421,7 +3308,10 @@ export class MarqeiService {
             });
           });
           list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-          onData(list);
+          onData(list, {
+            fromCache: Boolean(snapshot.metadata?.fromCache),
+            hasPendingWrites: Boolean(snapshot.metadata?.hasPendingWrites)
+          });
         },
         (err) => {
           console.warn('Erro ao escutar solicitações online:', err);
@@ -2465,7 +3355,15 @@ export class MarqeiService {
       updates.stockDeducted = Boolean(decision.stockDeducted);
     }
 
-    await updateDoc(doc(db, 'public_booking', cleanSlug, 'requests', requestId), updates);
+    try {
+      await withTimeout(
+        updateDoc(doc(db, 'public_booking', cleanSlug, 'requests', requestId), updates),
+        15000,
+        'Tempo limite excedido ao atualizar solicitação.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'atualizar a solicitação online'));
+    }
   }
 
   // ==================== USER PROFILE & SUBSCRIPTION, ADMIN & APP CONFIG ====================
@@ -2479,107 +3377,211 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
+    const resolvedName = (displayName || email.split('@')[0] || 'Usuário').trim();
+    const resolvedEmail = (email || '').trim();
+    const resolvedPhoto = (photoUrl || '').trim();
+    const sig = JSON.stringify({ d: resolvedName, e: resolvedEmail, p: resolvedPhoto });
+    const storageKey = `marqei_user_profile_sig_${userId}`;
+    const lastSig = this.profileSigCache.get(userId) || safeReadLocalStorage(storageKey);
+    if (lastSig === sig) {
+      this.profileSigCache.set(userId, sig);
+      return;
+    }
+
     try {
-      await setDoc(
-        doc(db, 'users', userId),
-        {
-          displayName: (displayName || email.split('@')[0] || 'Usuário').trim(),
-          email: (email || '').trim(),
-          photoUrl: (photoUrl || '').trim(),
-          updatedAt: Date.now()
-        },
-        { merge: true }
+      const userRef = doc(db, 'users', userId);
+      const existingSnap = await withTimeout(
+        getDocFromServer(userRef),
+        10000,
+        ''
+      ).catch(() => null);
+      if (existingSnap && existingSnap.exists()) {
+        const raw = existingSnap.data() as Record<string, any>;
+        if (
+          String(raw.displayName || '').trim() === resolvedName &&
+          String(raw.email || '').trim() === resolvedEmail &&
+          String(raw.photoUrl || '').trim() === resolvedPhoto
+        ) {
+          this.profileSigCache.set(userId, sig);
+          safeWriteLocalStorage(storageKey, sig);
+          return;
+        }
+      }
+
+      await withTimeout(
+        setDoc(
+          userRef,
+          {
+            displayName: resolvedName,
+            email: resolvedEmail,
+            photoUrl: resolvedPhoto,
+            updatedAt: Date.now()
+          },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao sincronizar perfil.'
       );
+      this.profileSigCache.set(userId, sig);
+      safeWriteLocalStorage(storageKey, sig);
     } catch (e) {
       console.warn('Erro ao sincronizar perfil do usuário:', e);
     }
   }
 
+  private static mapSubscriptionDoc(
+    userId: string,
+    raw: Record<string, any>,
+    userMeta?: { email?: string; displayName?: string }
+  ): SubscriptionData {
+    const parsedTrialStart = parseFirestoreMillis(raw.trialStartDate);
+    const trialStartDate = parsedTrialStart > 0 ? parsedTrialStart : Date.now();
+    const parsedTrialEnd = parseFirestoreMillis(raw.trialEndDate);
+    const trialEndDate =
+      parsedTrialEnd > 0 ? parsedTrialEnd : trialStartDate + 7 * 86400000;
+    return {
+      userId: String(raw.userId || userId),
+      userEmail: String(raw.userEmail || userMeta?.email || ''),
+      userName: String(raw.userName || userMeta?.displayName || ''),
+      status: (raw.status as SubscriptionData['status']) || 'trial',
+      planType: String(raw.planType || 'trial'),
+      trialStartDate,
+      trialEndDate,
+      validUntil: parseFirestoreMillis(raw.validUntil),
+      paymentReported: Boolean(raw.paymentReported),
+      paymentReportedAt: parseFirestoreMillis(raw.paymentReportedAt),
+      notes: String(raw.notes || ''),
+      updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
+    };
+  }
+
+  public static async ensureSubscriptionOnServer(
+    userId: string,
+    userMeta?: { email?: string; displayName?: string }
+  ): Promise<SubscriptionData | null> {
+    if (!userId || userId === KAROL_PROTECTED_UID) return null;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return null;
+
+    const existingFlight = this.subscriptionEnsureInFlight.get(userId);
+    if (existingFlight) return existingFlight;
+
+    const run = (async (): Promise<SubscriptionData | null> => {
+      const docRef = doc(db, 'subscriptions', userId);
+      const cleanEmail = (userMeta?.email || '').trim();
+      const cleanName = (userMeta?.displayName || '').trim();
+      try {
+        const serverSnap = await withTimeout(
+          getDocFromServer(docRef),
+          15000,
+          'Tempo limite excedido ao verificar assinatura no servidor.'
+        );
+        if (serverSnap.exists()) {
+          const raw = serverSnap.data() as Record<string, any>;
+          const mapped = this.mapSubscriptionDoc(userId, raw, userMeta);
+          // Não sobrescreve status, planType, validUntil nem trialEndDate se já existir.
+          // Apenas preenche e-mail/nome ausentes caso estejam vazios no documento.
+          const missingEmail = !String(raw.userEmail || '').trim() && Boolean(cleanEmail);
+          const missingName = !String(raw.userName || '').trim() && Boolean(cleanName);
+          if (missingEmail || missingName) {
+            const patch: Record<string, any> = { updatedAt: Date.now() };
+            if (missingEmail) patch.userEmail = cleanEmail;
+            if (missingName) patch.userName = cleanName;
+            await withTimeout(setDoc(docRef, patch, { merge: true }), 15000, '').catch(() => {});
+          }
+          return mapped;
+        }
+
+        const now = Date.now();
+        const initialSub: SubscriptionData = {
+          userId,
+          userEmail: cleanEmail,
+          userName: cleanName,
+          status: 'trial',
+          planType: 'trial',
+          trialStartDate: now,
+          trialEndDate: now + 7 * 86400000,
+          validUntil: 0,
+          paymentReported: false,
+          notes: 'Período de teste inicial de 7 dias',
+          updatedAt: now
+        };
+        await withTimeout(
+          setDoc(docRef, initialSub, { merge: true }),
+          15000,
+          'Tempo limite excedido ao criar período de teste.'
+        );
+        return initialSub;
+      } catch (e) {
+        console.warn('Erro ao garantir documento subscriptions/{uid} no servidor:', e);
+        return null;
+      } finally {
+        this.subscriptionEnsureInFlight.delete(userId);
+      }
+    })();
+
+    this.subscriptionEnsureInFlight.set(userId, run);
+    return run;
+  }
+
   public static subscribeToSubscription(
     userId: string,
-    onData: (sub: SubscriptionData) => void,
+    onData: (sub: SubscriptionData, meta?: SnapshotMeta) => void,
     userMeta?: { email?: string; displayName?: string; trialDays?: number },
     onError?: (err: unknown) => void
   ) {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
-    let createdInitial = false;
+    let disposed = false;
+
+    // Verifica no servidor logo na entrada/restauração de sessão (ignora cache)
+    if (userId !== KAROL_PROTECTED_UID) {
+      this.ensureSubscriptionOnServer(userId, userMeta)
+        .then((ensured) => {
+          if (!disposed && ensured) {
+            onData(ensured, { fromCache: false, hasPendingWrites: false });
+          }
+        })
+        .catch(() => {});
+    }
 
     try {
       const docRef = doc(db, 'subscriptions', userId);
-      return onSnapshot(
+      const unsub = onSnapshot(
         docRef,
-        async (docSnap) => {
+        (docSnap) => {
+          const fromCache = Boolean(docSnap.metadata?.fromCache);
           if (docSnap.exists()) {
-            const raw = docSnap.data() as Record<string, any>;
-            const parsedTrialStart = parseFirestoreMillis(raw.trialStartDate);
-            const trialStartDate = parsedTrialStart > 0 ? parsedTrialStart : Date.now();
-            const parsedTrialEnd = parseFirestoreMillis(raw.trialEndDate);
-            const trialEndDate =
-              parsedTrialEnd > 0 ? parsedTrialEnd : trialStartDate + 7 * 86400000;
-            const sub: SubscriptionData = {
-              userId: String(raw.userId || userId),
-              userEmail: String(raw.userEmail || userMeta?.email || ''),
-              userName: String(raw.userName || userMeta?.displayName || ''),
-              status: (raw.status as SubscriptionData['status']) || 'trial',
-              planType: String(raw.planType || 'trial'),
-              trialStartDate,
-              trialEndDate,
-              validUntil: parseFirestoreMillis(raw.validUntil),
-              paymentReported: Boolean(raw.paymentReported),
-              paymentReportedAt: parseFirestoreMillis(raw.paymentReportedAt),
-              notes: String(raw.notes || ''),
-              updatedAt: parseFirestoreMillis(raw.updatedAt) || Date.now()
-            };
-            onData(sub);
-
-            if (
-              userId !== KAROL_PROTECTED_UID &&
-              ((!raw.userEmail && userMeta?.email) || (!raw.userName && userMeta?.displayName))
-            ) {
-              try {
-                await setDoc(
-                  docRef,
-                  {
-                    userId,
-                    userEmail: sub.userEmail,
-                    userName: sub.userName,
-                    updatedAt: Date.now()
-                  },
-                  { merge: true }
-                );
-              } catch {
-                // ignora atualização complementar se não permitida
-              }
-            }
-          } else {
-            const now = Date.now();
-            const days = Math.max(1, Number(userMeta?.trialDays) || 7);
-            const sevenDaysMs = days * 86400000;
-            const initialSub: SubscriptionData = {
+            const sub = this.mapSubscriptionDoc(
               userId,
-              userEmail: (userMeta?.email || '').trim(),
-              userName: (userMeta?.displayName || userMeta?.email?.split('@')[0] || 'Usuário').trim(),
-              status: 'trial',
-              trialStartDate: now,
-              trialEndDate: now + sevenDaysMs,
-              validUntil: 0,
-              planType: 'trial',
-              paymentReported: false,
-              notes: `Período de teste inicial de ${days} dias`,
-              updatedAt: now
-            };
-            onData(initialSub);
+              docSnap.data() as Record<string, any>,
+              userMeta
+            );
+            onData(sub, {
+              fromCache,
+              hasPendingWrites: Boolean(docSnap.metadata?.hasPendingWrites)
+            });
+            return;
+          }
 
-            if (!createdInitial && userId !== KAROL_PROTECTED_UID) {
-              createdInitial = true;
-              try {
-                await setDoc(docRef, initialSub, { merge: true });
-              } catch (e) {
-                console.warn('Erro ao criar documento de teste de 7 dias:', e);
-              }
-            }
+          // Ignora snapshot vazio vindo somente do cache local
+          if (fromCache) return;
+
+          if (userId !== KAROL_PROTECTED_UID) {
+            this.ensureSubscriptionOnServer(userId, userMeta)
+              .then((ensured) => {
+                if (!disposed && ensured) {
+                  onData(ensured, { fromCache: false, hasPendingWrites: false });
+                } else if (!disposed) {
+                  onError?.(new Error('Não foi possível criar assinatura inicial.'));
+                }
+              })
+              .catch((err) => {
+                if (!disposed) onError?.(err);
+              });
+          } else {
+            onError?.(new Error('Assinatura protegida não encontrada.'));
           }
         },
         (err) => {
@@ -2587,7 +3589,12 @@ export class MarqeiService {
           onError?.(err);
         }
       );
+      return () => {
+        disposed = true;
+        unsub();
+      };
     } catch (e) {
+      disposed = true;
       console.warn('Erro ao iniciar listener de assinatura:', e);
       onError?.(e);
       return () => {};
@@ -2734,7 +3741,15 @@ export class MarqeiService {
       payload.trialEndDate = updates.trialEndDate;
     }
 
-    await setDoc(doc(db, 'subscriptions', targetUserId), payload, { merge: true });
+    try {
+      await withTimeout(
+        setDoc(doc(db, 'subscriptions', targetUserId), payload, { merge: true }),
+        15000,
+        'Tempo limite excedido ao atualizar assinatura.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'atualizar a assinatura'));
+    }
   }
 
   public static async adminGrantPlanAccess(
@@ -2755,64 +3770,50 @@ export class MarqeiService {
     const cleanTier = params.tier === 'business' ? 'business' : 'individual';
     const cleanNotes = (params.notes || '').trim();
 
+    let payload: Record<string, any>;
     if (params.isTrial) {
       const clampedDays = Math.min(3650, Math.max(1, Math.round(Number(params.days) || 7)));
       const isBusiness = cleanTier === 'business';
       const status: SubscriptionData['status'] = isBusiness ? 'trial_business' : 'trial';
       const planType = isBusiness ? 'business_trial' : 'trial';
       const defaultNote = `${isBusiness ? 'Teste Business' : 'Teste Individual'} (${clampedDays}d) liberado pelo Dono`;
-      await setDoc(
-        doc(db, 'subscriptions', targetUserId),
-        {
-          userId: targetUserId,
-          status,
-          planType,
-          trialStartDate: now,
-          trialEndDate: now + clampedDays * 86400000,
-          validUntil: 0,
-          paymentReported: false,
-          notes: cleanNotes || defaultNote,
-          updatedAt: now
-        },
-        { merge: true }
-      );
-      return;
-    }
-
-    if (params.isLifetime) {
+      payload = {
+        userId: targetUserId,
+        status,
+        planType,
+        trialStartDate: now,
+        trialEndDate: now + clampedDays * 86400000,
+        validUntil: 0,
+        paymentReported: false,
+        notes: cleanNotes || defaultNote,
+        updatedAt: now
+      };
+    } else if (params.isLifetime) {
       const planType = cleanTier === 'business' ? 'business_vitalicio' : 'vitalicio';
-      await setDoc(
-        doc(db, 'subscriptions', targetUserId),
-        {
-          userId: targetUserId,
-          status: 'active',
-          planType,
-          validUntil: 0,
-          trialEndDate: 0,
-          paymentReported: false,
-          notes:
-            cleanNotes ||
-            `Plano ${cleanTier === 'business' ? 'Business' : 'Individual'} Vitalício liberado pelo Dono`,
-          updatedAt: now
-        },
-        { merge: true }
-      );
-      return;
-    }
+      payload = {
+        userId: targetUserId,
+        status: 'active',
+        planType,
+        validUntil: 0,
+        trialEndDate: 0,
+        paymentReported: false,
+        notes:
+          cleanNotes ||
+          `Plano ${cleanTier === 'business' ? 'Business' : 'Individual'} Vitalício liberado pelo Dono`,
+        updatedAt: now
+      };
+    } else {
+      const clampedDays = Math.min(3650, Math.max(1, Math.round(Number(params.days) || 30)));
+      const planType =
+        cleanTier === 'business'
+          ? clampedDays >= 365
+            ? 'business_anual'
+            : 'business_mensal'
+          : clampedDays >= 365
+          ? 'anual'
+          : 'mensal';
 
-    const clampedDays = Math.min(3650, Math.max(1, Math.round(Number(params.days) || 30)));
-    const planType =
-      cleanTier === 'business'
-        ? clampedDays >= 365
-          ? 'business_anual'
-          : 'business_mensal'
-        : clampedDays >= 365
-        ? 'anual'
-        : 'mensal';
-
-    await setDoc(
-      doc(db, 'subscriptions', targetUserId),
-      {
+      payload = {
         userId: targetUserId,
         status: 'active',
         planType,
@@ -2823,9 +3824,18 @@ export class MarqeiService {
           cleanNotes ||
           `Plano ${cleanTier === 'business' ? 'Business' : 'Individual'} (${clampedDays}d) liberado pelo Dono`,
         updatedAt: now
-      },
-      { merge: true }
-    );
+      };
+    }
+
+    try {
+      await withTimeout(
+        setDoc(doc(db, 'subscriptions', targetUserId), payload, { merge: true }),
+        15000,
+        'Tempo limite excedido ao liberar plano.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'liberar o plano'));
+    }
   }
 
   public static async adminSuspendSubscription(
@@ -2836,18 +3846,26 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    await setDoc(
-      doc(db, 'subscriptions', targetUserId),
-      {
-        status: 'suspended',
-        validUntil: 0,
-        trialEndDate: 0,
-        paymentReported: false,
-        notes: notes.trim() || 'Acesso suspenso pelo administrador',
-        updatedAt: Date.now()
-      },
-      { merge: true }
-    );
+    try {
+      await withTimeout(
+        setDoc(
+          doc(db, 'subscriptions', targetUserId),
+          {
+            status: 'suspended',
+            validUntil: 0,
+            trialEndDate: 0,
+            paymentReported: false,
+            notes: notes.trim() || 'Acesso suspenso pelo administrador',
+            updatedAt: Date.now()
+          },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao suspender assinatura.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'suspender a assinatura'));
+    }
   }
 
   public static async adminUpdateSubscriptionNotes(
@@ -2858,14 +3876,22 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    await setDoc(
-      doc(db, 'subscriptions', targetUserId),
-      {
-        notes: notes.trim(),
-        updatedAt: Date.now()
-      },
-      { merge: true }
-    );
+    try {
+      await withTimeout(
+        setDoc(
+          doc(db, 'subscriptions', targetUserId),
+          {
+            notes: notes.trim(),
+            updatedAt: Date.now()
+          },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao salvar observação.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'salvar a observação'));
+    }
   }
 
   public static async adminDeleteSubscriptionRecord(targetUserId: string): Promise<void> {
@@ -2873,20 +3899,65 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    await deleteDoc(doc(db, 'subscriptions', targetUserId));
+    try {
+      await withTimeout(
+        deleteDoc(doc(db, 'subscriptions', targetUserId)),
+        15000,
+        'Tempo limite excedido ao remover registro.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'remover o registro'));
+    }
   }
 
-  public static subscribeToAppConfig(onData: (config: AppConfigPayment) => void) {
-    const { db, isConfigured } = this.getDb();
+  public static subscribeToAppConfig(
+    onData: (config: AppConfigPayment) => void,
+    options?: { authEmail?: string; isEmailVerified?: boolean }
+  ) {
+    const { db, auth, isConfigured } = this.getDb();
     if (!isConfigured || !db) return () => {};
 
     try {
       const docRef = doc(db, 'app_config', 'payment');
-      return onSnapshot(docRef, (docSnap) => {
-        if (docSnap.exists()) {
-          onData(docSnap.data() as AppConfigPayment);
+      return onSnapshot(
+        docRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            onData(docSnap.data() as AppConfigPayment);
+            return;
+          }
+          // Restringe criação/seed inicial de app_config/payment exclusivamente à conta admin
+          // e apenas quando a resposta vier do servidor (nunca do cache local).
+          if (docSnap.metadata?.fromCache || this.appConfigSeedAttempted) {
+            return;
+          }
+          const resolvedEmail = (
+            auth?.currentUser?.email ||
+            options?.authEmail ||
+            ''
+          )
+            .trim()
+            .toLowerCase();
+          const verified = auth?.currentUser
+            ? Boolean(auth.currentUser.emailVerified)
+            : Boolean(options?.isEmailVerified);
+
+          if (resolvedEmail === ADMIN_EMAIL && verified) {
+            this.appConfigSeedAttempted = true;
+            setDoc(
+              docRef,
+              { ...INITIAL_APP_CONFIG, updatedAt: Date.now() },
+              { merge: true }
+            ).catch((seedErr) => {
+              this.appConfigSeedAttempted = false;
+              console.warn('Erro ao criar configuração inicial de pagamento:', seedErr);
+            });
+          }
+        },
+        (err) => {
+          console.warn('Erro ao escutar app_config:', err);
         }
-      });
+      );
     } catch (e) {
       console.warn('Erro ao escutar app_config:', e);
       return () => {};
@@ -2894,33 +3965,108 @@ export class MarqeiService {
   }
 
   public static async updateAppConfig(config: AppConfigPayment): Promise<void> {
-    const { db, isConfigured } = this.getDb();
+    const { db, auth, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
-    await setDoc(
-      doc(db, 'app_config', 'payment'),
-      { ...config, updatedAt: Date.now() },
-      { merge: true }
-    );
+    const currentEmail = (auth?.currentUser?.email || '').trim().toLowerCase();
+    if (currentEmail !== ADMIN_EMAIL) {
+      throw new Error('Permissão negada: apenas o administrador pode alterar configurações de pagamento.');
+    }
+    try {
+      await withTimeout(
+        setDoc(
+          doc(db, 'app_config', 'payment'),
+          { ...config, updatedAt: Date.now() },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao salvar configurações de pagamento.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'salvar as configurações de pagamento'));
+    }
   }
 
   public static async reportPixPayment(userId: string): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
-    await setDoc(
-      doc(db, 'subscriptions', userId),
-      { paymentReported: true, paymentReportedAt: Date.now(), updatedAt: Date.now() },
-      { merge: true }
-    );
+    try {
+      await withTimeout(
+        setDoc(
+          doc(db, 'subscriptions', userId),
+          { paymentReported: true, paymentReportedAt: Date.now(), updatedAt: Date.now() },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao informar pagamento.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'informar o pagamento'));
+    }
   }
 
   // ==================== TOMBSTONES & SAFE DELETION ====================
-  private static async clearTombstone(userId: string, entityId: string): Promise<void> {
+  public static async loadServerTombstones(userId: string): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
+
+    const existing = this.tombstonesLoadInFlight.get(userId);
+    if (existing) return existing;
+
+    const run = (async () => {
+      try {
+        const snap = await withTimeout(
+          getDocsFromServer(collection(db, 'users', userId, 'tombstones')),
+          10000,
+          ''
+        );
+        const ids = new Set<string>();
+        snap.forEach((d) => ids.add(d.id));
+        this.serverTombstoneIdsByUser.set(userId, ids);
+        this.serverTombstonesLoadedUsers.add(userId);
+      } catch (e) {
+        console.warn('Não foi possível carregar tombstones do servidor:', e);
+      } finally {
+        this.tombstonesLoadInFlight.delete(userId);
+      }
+    })();
+
+    this.tombstonesLoadInFlight.set(userId, run);
+    return run;
+  }
+
+  private static async clearTombstone(userId: string, entityId: string): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID || !entityId) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    // Se já carregamos tombstones do servidor e este ID não está lá, não dispara deleteDoc à toa
+    if (this.serverTombstonesLoadedUsers.has(userId)) {
+      const known = this.serverTombstoneIdsByUser.get(userId);
+      if (!known || !known.has(entityId)) return;
+    } else {
+      // Se ainda não carregou, checa pontualmente no servidor antes de tentar deletar
+      try {
+        const checkSnap = await withTimeout(
+          getDocFromServer(doc(db, 'users', userId, 'tombstones', entityId)),
+          6000,
+          ''
+        );
+        if (!checkSnap.exists()) return;
+      } catch {
+        // Sem resposta do servidor: evita deleteDoc cego para poupar cota
+        return;
+      }
+    }
+
     try {
-      await deleteDoc(doc(db, 'users', userId, 'tombstones', entityId));
+      await withTimeout(
+        deleteDoc(doc(db, 'users', userId, 'tombstones', entityId)),
+        10000,
+        ''
+      );
+      this.serverTombstoneIdsByUser.get(userId)?.delete(entityId);
     } catch {
       // ignore if not present
     }
@@ -2940,11 +4086,29 @@ export class MarqeiService {
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
       const now = Date.now();
-      await deleteDoc(doc(db, 'users', userId, collectionName, entityId));
-      await setDoc(doc(db, 'users', userId, 'tombstones', entityId), {
-        entityType,
-        deletedAt: now
-      });
+      try {
+        await withTimeout(
+          deleteDoc(doc(db, 'users', userId, collectionName, entityId)),
+          15000,
+          'Tempo limite excedido ao excluir registro.'
+        );
+        await withTimeout(
+          setDoc(doc(db, 'users', userId, 'tombstones', entityId), {
+            entityType,
+            deletedAt: now
+          }),
+          15000,
+          'Tempo limite excedido ao registrar exclusão.'
+        );
+        let known = this.serverTombstoneIdsByUser.get(userId);
+        if (!known) {
+          known = new Set<string>();
+          this.serverTombstoneIdsByUser.set(userId, known);
+        }
+        known.add(entityId);
+      } catch (e) {
+        throw new Error(friendlyFirestoreError(e, 'excluir o registro'));
+      }
     }
   }
 }

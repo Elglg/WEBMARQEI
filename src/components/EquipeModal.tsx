@@ -280,6 +280,8 @@ export const EquipeModal: React.FC<EquipeModalProps> = ({
       });
       setIsFormOpen(false);
       setEditingProf(null);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar o profissional. Tente novamente.');
     } finally {
       setIsSaving(false);
     }

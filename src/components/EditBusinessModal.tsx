@@ -191,6 +191,7 @@ export const EditBusinessModal: React.FC<EditBusinessModalProps> = ({
     }
 
     setIsSaving(true);
+    setErrorMsg('');
     try {
       await onSave({
         businessName: name.trim() || 'Meu Negócio',
@@ -206,6 +207,8 @@ export const EditBusinessModal: React.FC<EditBusinessModalProps> = ({
         galleryPhotosJson: encodeGalleryJson(galleryPhotos)
       });
       onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Não foi possível salvar as alterações. Tente novamente.');
     } finally {
       setIsSaving(false);
     }
