@@ -1411,11 +1411,18 @@ export class MarqeiService {
       description?: string;
       category?: string;
       photoBase64?: string;
+      previousPhotoBase64?: string;
     }
   ): Promise<ServiceItem> {
+    const isEdit = Boolean(serviceData.id);
     const id = serviceData.id || this.generateUUID();
     const dur = Math.max(5, Math.min(720, Number(serviceData.durationMinutes) || 30));
     const now = Date.now();
+    const nextPhoto = (serviceData.photoBase64 || '').trim();
+    const prevPhoto =
+      serviceData.previousPhotoBase64 !== undefined
+        ? (serviceData.previousPhotoBase64 || '').trim()
+        : undefined;
     const item: ServiceItem = {
       id,
       name: serviceData.name.trim(),
@@ -1424,7 +1431,7 @@ export class MarqeiService {
       duration: dur,
       description: (serviceData.description || '').trim().slice(0, 240),
       category: (serviceData.category || '').trim().slice(0, 40),
-      photoBase64: (serviceData.photoBase64 || '').trim(),
+      photoBase64: nextPhoto,
       ownerUid: userId,
       updatedAt: now
     };
@@ -1433,23 +1440,23 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
+      const payload: Record<string, any> = {
+        id: item.id,
+        name: item.name,
+        price: item.price,
+        durationMinutes: item.durationMinutes,
+        description: item.description || '',
+        category: item.category || '',
+        ownerUid: userId,
+        updatedAt: now
+      };
+      // Só envia photoBase64 se for criação ou se a foto realmente mudou (poupa ~35-80 KiB/write)
+      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+        payload.photoBase64 = nextPhoto;
+      }
       try {
         await withTimeout(
-          setDoc(
-            doc(db, 'users', userId, 'services', id),
-            {
-              id: item.id,
-              name: item.name,
-              price: item.price,
-              durationMinutes: item.durationMinutes,
-              description: item.description || '',
-              category: item.category || '',
-              photoBase64: item.photoBase64 || '',
-              ownerUid: userId,
-              updatedAt: now
-            },
-            { merge: true }
-          ),
+          setDoc(doc(db, 'users', userId, 'services', id), payload, { merge: true }),
           15000,
           'Tempo limite excedido ao salvar serviço.'
         );
@@ -1656,10 +1663,16 @@ export class MarqeiService {
 
   public static async saveProduct(
     userId: string,
-    productData: Omit<Product, 'id'> & { id?: string }
+    productData: Omit<Product, 'id'> & { id?: string; previousPhotoBase64?: string }
   ): Promise<Product> {
+    const isEdit = Boolean(productData.id);
     const id = productData.id || this.generateUUID();
     const now = Date.now();
+    const nextPhoto = (productData.photoBase64 || '').trim();
+    const prevPhoto =
+      productData.previousPhotoBase64 !== undefined
+        ? (productData.previousPhotoBase64 || '').trim()
+        : undefined;
     const record: Product = {
       id,
       name: productData.name.trim(),
@@ -1671,7 +1684,7 @@ export class MarqeiService {
       category: (productData.category || '').trim().slice(0, 40),
       description: (productData.description || '').trim().slice(0, 240),
       showInBooking: productData.showInBooking !== undefined ? Boolean(productData.showInBooking) : true,
-      photoBase64: (productData.photoBase64 || '').trim(),
+      photoBase64: nextPhoto,
       updatedAt: Math.max(now, Number(productData.updatedAt) || 0),
       ownerUid: userId
     };
@@ -1680,9 +1693,27 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
+      const payload: Record<string, any> = {
+        id: record.id,
+        name: record.name,
+        qty: record.qty,
+        minQty: record.minQty,
+        cost: record.cost,
+        price: record.price,
+        forSale: record.forSale,
+        category: record.category,
+        description: record.description,
+        showInBooking: record.showInBooking,
+        updatedAt: record.updatedAt,
+        ownerUid: userId
+      };
+      // Só envia photoBase64 se for criação ou se a foto realmente mudou (poupa ~35 KiB/write)
+      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+        payload.photoBase64 = nextPhoto;
+      }
       try {
         await withTimeout(
-          setDoc(doc(db, 'users', userId, 'products', id), record, { merge: true }),
+          setDoc(doc(db, 'users', userId, 'products', id), payload, { merge: true }),
           15000,
           'Tempo limite excedido ao salvar produto.'
         );
@@ -1693,6 +1724,37 @@ export class MarqeiService {
     }
 
     return record;
+  }
+
+  /**
+   * Atualiza APENAS o estoque (qty) e updatedAt do produto sem reenviar foto Base64.
+   * Reduz cada baixa de estoque de ~35 KiB para ~60 bytes (1 write unit no Enterprise).
+   */
+  public static async updateProductQty(
+    userId: string,
+    productId: string,
+    qty: number,
+    updatedAt?: number
+  ): Promise<void> {
+    if (!userId || userId === KAROL_PROTECTED_UID || !productId) return;
+    const { db, isConfigured } = this.getDb();
+    if (!isConfigured || !db) return;
+
+    const safeQty = Math.max(0, Math.round(Number(qty) || 0));
+    const ts = Math.max(Date.now(), Number(updatedAt) || 0);
+    try {
+      await withTimeout(
+        setDoc(
+          doc(db, 'users', userId, 'products', productId),
+          { qty: safeQty, updatedAt: ts, ownerUid: userId },
+          { merge: true }
+        ),
+        15000,
+        'Tempo limite excedido ao atualizar estoque.'
+      );
+    } catch (e) {
+      throw new Error(friendlyFirestoreError(e, 'atualizar o estoque'));
+    }
   }
 
   public static async deleteProduct(userId: string, productId: string): Promise<void> {
@@ -1915,36 +1977,52 @@ export class MarqeiService {
     }
   }
 
-  public static async updateSettings(
+  /**
+   * Grava APENAS os campos alterados em users/{uid}/settings/1 (merge: true),
+   * evitando reenviar businessLogoBase64, coverPhotoBase64 e galleryPhotosJson
+   * em cliques de onboarding, tutorial, notificações, downgrade ou configuração de link.
+   */
+  public static async patchSettings(
     userId: string,
-    settings: BusinessSettings,
+    updates: Partial<BusinessSettings>,
     hasBusinessAccess?: boolean
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
-    const rawPayload = {
-      ...settings,
-      primaryColorHex: normalizeOptionalHexColor(settings.primaryColorHex),
-      secondaryColorHex: normalizeOptionalHexColor(settings.secondaryColorHex),
-      backgroundColorHex: normalizeOptionalHexColor(settings.backgroundColorHex),
-      coverPhotoBase64: settings.coverPhotoBase64 || '',
-      businessAddress: (settings.businessAddress || '').trim().slice(0, 160),
-      businessWhatsapp: (settings.businessWhatsapp || '').trim().slice(0, 32),
-      businessInstagram: normalizeInstagramHandleOrUrl(settings.businessInstagram),
-      galleryPhotosJson: settings.galleryPhotosJson || '',
-      bookingDayHoursJson: encodeDayHoursJson(parseDayHoursJson(settings.bookingDayHoursJson)),
-      onlineBookingEnabled:
-        hasBusinessAccess === false ? false : Boolean(settings.onlineBookingEnabled),
-      autoConfirmOnlineBooking: Boolean(settings.autoConfirmOnlineBooking),
+    const payload: Record<string, any> = {
       id: 1,
       ownerUid: userId,
       updatedAt: Date.now()
     };
-    const payload = Object.fromEntries(
-      Object.entries(rawPayload).filter(([, value]) => value !== undefined)
-    );
+
+    for (const [key, value] of Object.entries(updates)) {
+      if (value === undefined || key === 'id' || key === 'ownerUid' || key === 'updatedAt') {
+        continue;
+      }
+      if (key === 'primaryColorHex' || key === 'secondaryColorHex' || key === 'backgroundColorHex') {
+        payload[key] = normalizeOptionalHexColor(typeof value === 'string' ? value : '');
+      } else if (key === 'businessAddress') {
+        payload[key] = String(value || '').trim().slice(0, 160);
+      } else if (key === 'businessWhatsapp') {
+        payload[key] = String(value || '').trim().slice(0, 32);
+      } else if (key === 'businessInstagram') {
+        payload[key] = normalizeInstagramHandleOrUrl(value as string);
+      } else if (key === 'bookingDayHoursJson') {
+        payload[key] = encodeDayHoursJson(parseDayHoursJson(value as string));
+      } else if (key === 'onlineBookingEnabled') {
+        payload[key] = hasBusinessAccess === false ? false : Boolean(value);
+      } else if (key === 'autoConfirmOnlineBooking') {
+        payload[key] = Boolean(value);
+      } else {
+        payload[key] = value;
+      }
+    }
+
+    // Se só sobraram id, ownerUid e updatedAt, não há nada real para gravar
+    if (Object.keys(payload).length <= 3) return;
+
     try {
       await withTimeout(
         setDoc(doc(db, 'users', userId, 'settings', '1'), payload, { merge: true }),
@@ -1958,13 +2036,21 @@ export class MarqeiService {
       if (isPermissionDeniedError(e)) {
         const detail = await this.diagnosePublishPermissionDenied(
           userId,
-          sanitizeSlug(settings.bookingSlug || ''),
+          sanitizeSlug(updates.bookingSlug || ''),
           'settings'
         );
         throw new Error(detail);
       }
       throw new Error(friendlyFirestoreError(e, 'salvar as configurações'));
     }
+  }
+
+  public static async updateSettings(
+    userId: string,
+    settings: BusinessSettings,
+    hasBusinessAccess?: boolean
+  ): Promise<void> {
+    return this.patchSettings(userId, settings, hasBusinessAccess);
   }
 
   // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
@@ -2021,16 +2107,26 @@ export class MarqeiService {
 
   public static async saveProfessional(
     userId: string,
-    profData: Omit<Professional, 'id' | 'createdAt' | 'updatedAt'> & { id?: string; createdAt?: number },
+    profData: Omit<Professional, 'id' | 'createdAt' | 'updatedAt'> & {
+      id?: string;
+      createdAt?: number;
+      previousPhotoBase64?: string;
+    },
     syncOptions?: {
       businessName?: string;
       hasBusinessAccess?: boolean;
       oldEmail?: string;
     }
   ): Promise<Professional> {
+    const isEdit = Boolean(profData.id);
     const now = Date.now();
     const id = profData.id || this.generateUUID();
     const cleanEmail = (profData.email || '').trim().toLowerCase();
+    const nextPhoto = (profData.photoBase64 || '').trim();
+    const prevPhoto =
+      profData.previousPhotoBase64 !== undefined
+        ? (profData.previousPhotoBase64 || '').trim()
+        : undefined;
     const record: Professional = {
       id,
       name: profData.name.trim(),
@@ -2041,7 +2137,7 @@ export class MarqeiService {
       commissionPercent: Math.min(100, Math.max(0, Number(profData.commissionPercent) || 0)),
       active: profData.active !== undefined ? Boolean(profData.active) : true,
       availableOnline: profData.availableOnline !== undefined ? Boolean(profData.availableOnline) : true,
-      photoBase64: (profData.photoBase64 || '').trim(),
+      photoBase64: nextPhoto,
       createdAt: profData.createdAt || now,
       updatedAt: now,
       ownerUid: userId
@@ -2051,9 +2147,27 @@ export class MarqeiService {
 
     const { db, isConfigured } = this.getDb();
     if (isConfigured && db) {
+      const payload: Record<string, any> = {
+        id: record.id,
+        name: record.name,
+        specialty: record.specialty,
+        phone: record.phone,
+        email: record.email,
+        colorHex: record.colorHex,
+        commissionPercent: record.commissionPercent,
+        active: record.active,
+        availableOnline: record.availableOnline,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        ownerUid: userId
+      };
+      // Só envia photoBase64 se for criação ou se a foto realmente mudou
+      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+        payload.photoBase64 = nextPhoto;
+      }
       try {
         await withTimeout(
-          setDoc(doc(db, 'users', userId, 'professionals', id), record, { merge: true }),
+          setDoc(doc(db, 'users', userId, 'professionals', id), payload, { merge: true }),
           15000,
           'Tempo limite excedido ao salvar profissional.'
         );

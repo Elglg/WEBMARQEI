@@ -210,8 +210,33 @@ export default function App() {
 
   const pendingMirrorSyncRef = useRef<boolean>(false);
   const mirrorBaselineArmedRef = useRef<boolean>(false);
+  const lastMirrorTriggerSigRef = useRef<string>('');
   const availabilityBaselineArmedRef = useRef<boolean>(false);
   const staffBaselineArmedRef = useRef<boolean>(false);
+  const buildMirrorSettingsSig = (s: BusinessSettings) =>
+    JSON.stringify({
+      onlineBookingEnabled: s.onlineBookingEnabled,
+      autoConfirmOnlineBooking: s.autoConfirmOnlineBooking,
+      bookingSlug: s.bookingSlug,
+      businessName: s.businessName,
+      businessSubtitle: s.businessSubtitle,
+      businessLogoBase64: s.businessLogoBase64,
+      coverPhotoBase64: s.coverPhotoBase64,
+      primaryColorHex: s.primaryColorHex,
+      secondaryColorHex: s.secondaryColorHex,
+      backgroundColorHex: s.backgroundColorHex,
+      businessAddress: s.businessAddress,
+      businessWhatsapp: s.businessWhatsapp,
+      businessInstagram: s.businessInstagram,
+      galleryPhotosJson: s.galleryPhotosJson,
+      bookingWorkingDays: s.bookingWorkingDays,
+      bookingStartHour: s.bookingStartHour,
+      bookingEndHour: s.bookingEndHour,
+      bookingDayHoursJson: s.bookingDayHoursJson,
+      bookingSlotStepMinutes: s.bookingSlotStepMinutes,
+      bookingMinAdvanceHours: s.bookingMinAdvanceHours,
+      bookingMaxDaysAhead: s.bookingMaxDaysAhead
+    });
   const serverSyncedRef = useRef({
     appointments: false,
     services: false,
@@ -603,8 +628,8 @@ export default function App() {
         const merged = remoteReqs.map((req) => {
           const decided = decidedRequestsRef.current.get(req.id);
           if (decided && req.status === 'pendente') {
-            // Protege contra snapshot remoto desatualizado revertendo solicitação já decidida
-            if (isSubscriptionLoaded && businessAccess) {
+            // Protege contra snapshot remoto desatualizado revertendo solicitação já decidida (somente se não vier do cache)
+            if (!meta?.fromCache && isSubscriptionLoaded && businessAccess) {
               MarqeiService.pushBookingRequestDecision(
                 currentUid,
                 activeSlug || req.slug,
@@ -799,30 +824,7 @@ export default function App() {
 
   // Assinatura apenas dos campos de configuração que afetam o documento pesado /public_booking/{slug}
   const mirrorSettingsSig = useMemo(
-    () =>
-      JSON.stringify({
-        onlineBookingEnabled: settings.onlineBookingEnabled,
-        autoConfirmOnlineBooking: settings.autoConfirmOnlineBooking,
-        bookingSlug: settings.bookingSlug,
-        businessName: settings.businessName,
-        businessSubtitle: settings.businessSubtitle,
-        businessLogoBase64: settings.businessLogoBase64,
-        coverPhotoBase64: settings.coverPhotoBase64,
-        primaryColorHex: settings.primaryColorHex,
-        secondaryColorHex: settings.secondaryColorHex,
-        backgroundColorHex: settings.backgroundColorHex,
-        businessAddress: settings.businessAddress,
-        businessWhatsapp: settings.businessWhatsapp,
-        businessInstagram: settings.businessInstagram,
-        galleryPhotosJson: settings.galleryPhotosJson,
-        bookingWorkingDays: settings.bookingWorkingDays,
-        bookingStartHour: settings.bookingStartHour,
-        bookingEndHour: settings.bookingEndHour,
-        bookingDayHoursJson: settings.bookingDayHoursJson,
-        bookingSlotStepMinutes: settings.bookingSlotStepMinutes,
-        bookingMinAdvanceHours: settings.bookingMinAdvanceHours,
-        bookingMaxDaysAhead: settings.bookingMaxDaysAhead
-      }),
+    () => buildMirrorSettingsSig(settings),
     [
       settings.onlineBookingEnabled,
       settings.autoConfirmOnlineBooking,
@@ -848,11 +850,53 @@ export default function App() {
     ]
   );
 
+  // Assinatura do catálogo público (ignora produtos de uso interno e campos internos como comissão/telefone)
+  const mirrorCatalogSig = useMemo(
+    () =>
+      JSON.stringify({
+        services: services.map((s) => [
+          s.id,
+          s.name,
+          s.price,
+          s.durationMinutes,
+          s.description || '',
+          s.category || '',
+          s.photoBase64 ? `${s.photoBase64.length}:${s.photoBase64.slice(-16)}` : ''
+        ]),
+        professionals: professionals.map((p) => [
+          p.id,
+          p.name,
+          p.specialty,
+          p.colorHex,
+          Boolean(p.active),
+          Boolean(p.availableOnline),
+          p.photoBase64 ? `${p.photoBase64.length}:${p.photoBase64.slice(-16)}` : ''
+        ]),
+        products: products
+          .filter((p) => p.forSale && p.showInBooking !== false)
+          .map((p) => [
+            p.id,
+            p.name,
+            p.price,
+            p.qty,
+            p.category || '',
+            p.description || '',
+            p.photoBase64 ? `${p.photoBase64.length}:${p.photoBase64.slice(-16)}` : ''
+          ])
+      }),
+    [services, professionals, products]
+  );
+
   // Sincronização automática do documento pesado /public_booking/{slug}
-  // Roda APENAS quando configurações da loja, horários, serviços, profissionais, produtos, cores ou fotos mudam.
+  // Roda APENAS quando o link está ativado e configurações da loja, horários, serviços, profissionais, produtos públicos, cores ou fotos realmente mudam.
   // Ignora snapshots do cache local, usa hash SHA-256 em localStorage e debounce de 1,2s.
   useEffect(() => {
-    if (!isFirebaseLive || !currentUid || !isValidSlug(settings.bookingSlug || '')) {
+    if (
+      !isFirebaseLive ||
+      !currentUid ||
+      !isValidSlug(settings.bookingSlug || '') ||
+      !settings.onlineBookingEnabled
+    ) {
       return;
     }
     if (!isSubscriptionLoaded) {
@@ -873,15 +917,25 @@ export default function App() {
       return;
     }
 
+    const triggerSig = `${mirrorSettingsSig}|${mirrorCatalogSig}`;
+
     // Não grava no primeiro carregamento de snapshots vindos do servidor
     if (!mirrorBaselineArmedRef.current) {
       mirrorBaselineArmedRef.current = true;
+      lastMirrorTriggerSigRef.current = triggerSig;
+      pendingMirrorSyncRef.current = false;
+      return;
+    }
+
+    // Pula se nenhuma mudança real ocorreu desde o último envio (ex: gravação manual force=true)
+    if (lastMirrorTriggerSigRef.current === triggerSig) {
       pendingMirrorSyncRef.current = false;
       return;
     }
 
     pendingMirrorSyncRef.current = false;
     const timer = setTimeout(() => {
+      lastMirrorTriggerSigRef.current = triggerSig;
       MarqeiService.syncPublicBookingMirror(
         currentUid,
         settings,
@@ -903,10 +957,10 @@ export default function App() {
     isSettingsLoaded,
     isServicesLoaded,
     isProfessionalsLoaded,
+    settings.onlineBookingEnabled,
+    settings.bookingSlug,
     mirrorSettingsSig,
-    services,
-    professionals,
-    products
+    mirrorCatalogSig
   ]);
 
   // Sincronização automática do subdocumento leve /public_booking/{slug}/availability/current
@@ -1172,14 +1226,19 @@ export default function App() {
     if (isBookingLinkOpen) setIsBookingLinkOpen(false);
     if (isOnlineRequestsOpen) setIsOnlineRequestsOpen(false);
 
-    if (settings.onlineBookingEnabled && currentUid !== KAROL_PROTECTED_UID) {
-      const downgraded: BusinessSettings = {
-        ...settings,
+    if (
+      serverSyncedRef.current.settings &&
+      settings.onlineBookingEnabled &&
+      currentUid !== KAROL_PROTECTED_UID
+    ) {
+      setSettings((prev) => ({
+        ...prev,
         onlineBookingEnabled: false,
         updatedAt: Date.now()
-      };
-      setSettings(downgraded);
-      MarqeiService.updateSettings(currentUid, downgraded, false);
+      }));
+      MarqeiService.patchSettings(currentUid, { onlineBookingEnabled: false }, false).catch(
+        () => {}
+      );
     }
   }, [
     isFirebaseLive,
@@ -1188,7 +1247,7 @@ export default function App() {
     isSettingsLoaded,
     activeStaffWorkspace,
     businessAccess,
-    settings,
+    settings.onlineBookingEnabled,
     isEquipeOpen,
     isBookingLinkOpen,
     isOnlineRequestsOpen
@@ -1261,6 +1320,7 @@ export default function App() {
     setInfoNotice('');
     lastStaffSyncSigRef.current = '';
     mirrorBaselineArmedRef.current = false;
+    lastMirrorTriggerSigRef.current = '';
     availabilityBaselineArmedRef.current = false;
     staffBaselineArmedRef.current = false;
     serverSyncedRef.current = {
@@ -1360,7 +1420,7 @@ export default function App() {
     if (changedProducts.length > 0) {
       setProducts(nextProducts);
       for (const updated of changedProducts) {
-        await MarqeiService.saveProduct(targetUid, updated);
+        await MarqeiService.updateProductQty(targetUid, updated.id, updated.qty, updated.updatedAt);
       }
     }
     return nextProducts;
@@ -1791,7 +1851,11 @@ export default function App() {
   }) => {
     if (!currentUid) return;
     const targetUid = currentUid;
-    const saved = await MarqeiService.saveService(targetUid, srvData);
+    const existing = srvData.id ? services.find((s) => s.id === srvData.id) : undefined;
+    const saved = await MarqeiService.saveService(targetUid, {
+      ...srvData,
+      previousPhotoBase64: existing?.photoBase64
+    });
     setServices((prev) => {
       if (srvData.id) {
         return prev.map((s) => (s.id === saved.id ? saved : s));
@@ -1811,7 +1875,11 @@ export default function App() {
   const handleSaveProduct = async (prodData: Omit<Product, 'id'> & { id?: string }) => {
     if (!currentUid) return;
     const targetUid = currentUid;
-    const saved = await MarqeiService.saveProduct(targetUid, prodData);
+    const existing = prodData.id ? products.find((p) => p.id === prodData.id) : undefined;
+    const saved = await MarqeiService.saveProduct(targetUid, {
+      ...prodData,
+      previousPhotoBase64: existing?.photoBase64
+    });
     setProducts((prev) => {
       if (prodData.id) {
         return prev.map((p) => (p.id === saved.id ? saved : p));
@@ -1838,7 +1906,7 @@ export default function App() {
       updatedAt: Math.max(Date.now(), (prod.updatedAt || 0) + 1)
     };
     setProducts((prev) => prev.map((p) => (p.id === productId ? updated : p)));
-    await MarqeiService.saveProduct(targetUid, updated);
+    await MarqeiService.updateProductQty(targetUid, updated.id, updated.qty, updated.updatedAt);
   };
 
   const handleQuickProductSale = async (
@@ -1968,43 +2036,64 @@ export default function App() {
     const targetUid = currentUid;
     const prevSettings = settings;
     const prevProfile = profile;
+
+    const changedUpdates: Partial<BusinessSettings> = {};
+    for (const [k, v] of Object.entries(updates)) {
+      if (v === undefined) continue;
+      const key = k as keyof BusinessSettings;
+      const effectiveVal = key === 'onlineBookingEnabled' && !businessAccess ? false : v;
+      if (!Object.is(prevSettings[key], effectiveVal)) {
+        (changedUpdates as Record<string, any>)[key] = effectiveVal;
+      }
+    }
+    if (
+      !businessAccess &&
+      prevSettings.onlineBookingEnabled &&
+      !('onlineBookingEnabled' in changedUpdates)
+    ) {
+      changedUpdates.onlineBookingEnabled = false;
+    }
+
+    // Nada realmente mudou — evita gravação desnecessária no Firestore
+    if (Object.keys(changedUpdates).length === 0) return;
+
     const next: BusinessSettings = {
-      ...settings,
-      ...updates,
+      ...prevSettings,
+      ...changedUpdates,
       onlineBookingEnabled: businessAccess
-        ? updates.onlineBookingEnabled ?? settings.onlineBookingEnabled
+        ? changedUpdates.onlineBookingEnabled ?? prevSettings.onlineBookingEnabled
         : false,
       updatedAt: Date.now()
     };
     setSettings(next);
-    if (updates.businessName) {
-      setProfile((prev) => ({ ...prev, displayName: updates.businessName! }));
+    if (changedUpdates.businessName) {
+      setProfile((prev) => ({ ...prev, displayName: changedUpdates.businessName! }));
     }
     try {
-      await MarqeiService.updateSettings(targetUid, next, businessAccess);
+      await MarqeiService.patchSettings(targetUid, changedUpdates, businessAccess);
     } catch (err) {
       setSettings(prevSettings);
-      if (updates.businessName) {
+      if (changedUpdates.businessName) {
         setProfile(prevProfile);
       }
       throw err;
     }
 
     const touchedVitrine =
-      'businessName' in updates ||
-      'businessSubtitle' in updates ||
-      'businessLogoBase64' in updates ||
-      'coverPhotoBase64' in updates ||
-      'primaryColorHex' in updates ||
-      'secondaryColorHex' in updates ||
-      'backgroundColorHex' in updates ||
-      'businessAddress' in updates ||
-      'businessWhatsapp' in updates ||
-      'businessInstagram' in updates ||
-      'galleryPhotosJson' in updates;
+      'businessName' in changedUpdates ||
+      'businessSubtitle' in changedUpdates ||
+      'businessLogoBase64' in changedUpdates ||
+      'coverPhotoBase64' in changedUpdates ||
+      'primaryColorHex' in changedUpdates ||
+      'secondaryColorHex' in changedUpdates ||
+      'backgroundColorHex' in changedUpdates ||
+      'businessAddress' in changedUpdates ||
+      'businessWhatsapp' in changedUpdates ||
+      'businessInstagram' in changedUpdates ||
+      'galleryPhotosJson' in changedUpdates;
 
-    const toggledEnabled = 'onlineBookingEnabled' in updates;
-    const touchedMaxDays = 'bookingMaxDaysAhead' in updates;
+    const toggledEnabled = 'onlineBookingEnabled' in changedUpdates;
+    const touchedMaxDays = 'bookingMaxDaysAhead' in changedUpdates;
 
     if (
       (touchedVitrine || toggledEnabled) &&
@@ -2012,6 +2101,7 @@ export default function App() {
       (next.onlineBookingEnabled || toggledEnabled) &&
       isValidSlug(next.bookingSlug || '')
     ) {
+      lastMirrorTriggerSigRef.current = `${buildMirrorSettingsSig(next)}|${mirrorCatalogSig}`;
       const syncMode = await MarqeiService.syncPublicBookingMirror(
         targetUid,
         next,
@@ -2314,7 +2404,8 @@ export default function App() {
       targetUid,
       {
         ...profData,
-        createdAt: existing?.createdAt
+        createdAt: existing?.createdAt,
+        previousPhotoBase64: existing?.photoBase64
       },
       {
         businessName: settings.businessName || profile.displayName || 'Meu Negócio',
@@ -2377,8 +2468,7 @@ export default function App() {
     }
 
     const oldSlug = settings.bookingSlug || '';
-    const nextSettings: BusinessSettings = {
-      ...settings,
+    const bookingPatch: Partial<BusinessSettings> = {
       onlineBookingEnabled: config.enabled,
       autoConfirmOnlineBooking: config.autoConfirmOnlineBooking,
       bookingSlug: config.slug,
@@ -2392,11 +2482,25 @@ export default function App() {
       bookingSlotStepMinutes: config.slotStepMinutes,
       bookingMinAdvanceHours: config.minAdvanceHours,
       bookingMaxDaysAhead: config.maxDaysAhead,
-      bookingBaseUrl: config.baseUrl.trim(),
+      bookingBaseUrl: config.baseUrl.trim()
+    };
+    const changedBookingPatch: Partial<BusinessSettings> = {};
+    for (const [k, v] of Object.entries(bookingPatch)) {
+      const key = k as keyof BusinessSettings;
+      if (!Object.is(settings[key], v)) {
+        (changedBookingPatch as Record<string, any>)[key] = v;
+      }
+    }
+    const nextSettings: BusinessSettings = {
+      ...settings,
+      ...bookingPatch,
       updatedAt: Date.now()
     };
 
-    await MarqeiService.updateSettings(targetUid, nextSettings, true);
+    if (Object.keys(changedBookingPatch).length > 0) {
+      await MarqeiService.patchSettings(targetUid, changedBookingPatch, true);
+    }
+    lastMirrorTriggerSigRef.current = `${buildMirrorSettingsSig(nextSettings)}|${mirrorCatalogSig}`;
     let syncMode: 'full' | 'no-day-hours' | 'colors-no-images' | 'legacy-minimal' | 'skipped' = 'full';
     if (oldSlug && oldSlug !== config.slug) {
       syncMode = await MarqeiService.rotatePublicBookingSlug(
@@ -2477,7 +2581,8 @@ export default function App() {
       bookingSlug: newSlug,
       updatedAt: Date.now()
     };
-    await MarqeiService.updateSettings(targetUid, nextSettings, true);
+    await MarqeiService.patchSettings(targetUid, { bookingSlug: newSlug }, true);
+    lastMirrorTriggerSigRef.current = `${buildMirrorSettingsSig(nextSettings)}|${mirrorCatalogSig}`;
     const syncMode = await MarqeiService.rotatePublicBookingSlug(
       targetUid,
       oldSlug,
@@ -2653,16 +2758,18 @@ export default function App() {
             }
           );
         } finally {
-          await MarqeiService.syncPublicBookingMirror(
-            targetUid,
-            settings,
-            services,
-            appointments,
-            blockedTimes,
-            professionals,
-            nextRequests,
-            { products: nextProductsState }
-          );
+          if (settings.onlineBookingEnabled && nextProductsState !== products) {
+            await MarqeiService.syncPublicBookingMirror(
+              targetUid,
+              settings,
+              services,
+              appointments,
+              blockedTimes,
+              professionals,
+              nextRequests,
+              { products: nextProductsState }
+            );
+          }
         }
       }
 
