@@ -153,6 +153,20 @@ export function friendlyFirestorePublishError(err: unknown): string {
   return 'Não foi possível salvar e publicar o link no momento.';
 }
 
+const HASH_IGNORED_FIELDS = new Set([
+  'updatedAt',
+  'updatedAtMs',
+  'tourStep',
+  'tourStepIndex',
+  'tourStatus',
+  'tourCompleted',
+  'onboardingStep',
+  'onboardingStatus',
+  'onboardingWelcomeSeen',
+  'checklistDismissed',
+  'bookingLinkShared'
+]);
+
 function canonicalizeForHash(val: unknown): unknown {
   if (val === null || val === undefined) return null;
   if (Array.isArray(val)) {
@@ -162,7 +176,7 @@ function canonicalizeForHash(val: unknown): unknown {
     const out: Record<string, unknown> = {};
     const keys = Object.keys(val as Record<string, unknown>).sort();
     for (const k of keys) {
-      if (k === 'updatedAt' || k === 'updatedAtMs') continue;
+      if (HASH_IGNORED_FIELDS.has(k)) continue;
       const v = (val as Record<string, unknown>)[k];
       if (v === undefined) continue;
       out[k] = canonicalizeForHash(v);
@@ -170,6 +184,17 @@ function canonicalizeForHash(val: unknown): unknown {
     return out;
   }
   return val;
+}
+
+function estimatePayloadKb(payload: unknown): string {
+  try {
+    const json = JSON.stringify(payload);
+    const bytes =
+      typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length;
+    return (bytes / 1024).toFixed(2);
+  } catch {
+    return '?';
+  }
 }
 
 function computeContentHash(payload: Record<string, any>): string {
@@ -358,6 +383,7 @@ export class MarqeiService {
   private static serverTombstonesLoadedUsers = new Set<string>();
   private static tombstonesLoadInFlight = new Map<string, Promise<void>>();
   private static subscriptionEnsureInFlight = new Map<string, Promise<SubscriptionData | null>>();
+  private static subscriptionEnsuredUsers = new Set<string>();
   private static fullReconcileInFlight = new Map<string, Promise<FullReconcileResult>>();
   private static appConfigSeedAttempted = false;
 
@@ -368,6 +394,7 @@ export class MarqeiService {
       this.serverTombstonesLoadedUsers.delete(userId);
       this.tombstonesLoadInFlight.delete(userId);
       this.subscriptionEnsureInFlight.delete(userId);
+      this.subscriptionEnsuredUsers.delete(userId);
       this.fullReconcileInFlight.delete(userId);
       for (const k of Array.from(this.mirrorHashCache.keys())) {
         if (k.startsWith(`${userId}:`)) {
@@ -388,6 +415,7 @@ export class MarqeiService {
     this.serverTombstonesLoadedUsers.clear();
     this.tombstonesLoadInFlight.clear();
     this.subscriptionEnsureInFlight.clear();
+    this.subscriptionEnsuredUsers.clear();
     this.fullReconcileInFlight.clear();
     this.appConfigSeedAttempted = false;
   }
@@ -764,6 +792,10 @@ export class MarqeiService {
                   ? rawSettings.tourStatus
                   : 'not_started',
               tourStepIndex: Math.max(0, Number(rawSettings.tourStepIndex ?? 0) || 0),
+              tourCompleted: Boolean(
+                rawSettings.tourCompleted ??
+                  (rawSettings.tourStatus === 'completed' || rawSettings.tourStatus === 'skipped')
+              ),
               checklistDismissed: Boolean(rawSettings.checklistDismissed)
             }
           : null;
@@ -1450,8 +1482,12 @@ export class MarqeiService {
         ownerUid: userId,
         updatedAt: now
       };
-      // Só envia photoBase64 se for criação ou se a foto realmente mudou (poupa ~35-80 KiB/write)
-      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+      // Só envia photoBase64 se for criação ou se a foto foi informada e realmente mudou (poupa ~35-80 KiB/write)
+      if (
+        !isEdit ||
+        (serviceData.photoBase64 !== undefined &&
+          (prevPhoto === undefined || prevPhoto !== nextPhoto))
+      ) {
         payload.photoBase64 = nextPhoto;
       }
       try {
@@ -1707,8 +1743,12 @@ export class MarqeiService {
         updatedAt: record.updatedAt,
         ownerUid: userId
       };
-      // Só envia photoBase64 se for criação ou se a foto realmente mudou (poupa ~35 KiB/write)
-      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+      // Só envia photoBase64 se for criação ou se a foto foi informada e realmente mudou (poupa ~35 KiB/write)
+      if (
+        !isEdit ||
+        (productData.photoBase64 !== undefined &&
+          (prevPhoto === undefined || prevPhoto !== nextPhoto))
+      ) {
         payload.photoBase64 = nextPhoto;
       }
       try {
@@ -1922,6 +1962,10 @@ export class MarqeiService {
         bookingLinkShared: Boolean(raw.bookingLinkShared),
         tourStatus: normalizeTourStatus(raw.tourStatus),
         tourStepIndex: Math.max(0, Number(raw.tourStepIndex ?? 0) || 0),
+        tourCompleted: Boolean(
+          raw.tourCompleted ??
+            (raw.tourStatus === 'completed' || raw.tourStatus === 'skipped')
+        ),
         checklistDismissed: Boolean(raw.checklistDismissed)
       });
 
@@ -1985,12 +2029,14 @@ export class MarqeiService {
   public static async patchSettings(
     userId: string,
     updates: Partial<BusinessSettings>,
-    hasBusinessAccess?: boolean
+    hasBusinessAccess?: boolean,
+    options?: { previousSettings?: Partial<BusinessSettings>; reason?: string }
   ): Promise<void> {
     if (!userId || userId === KAROL_PROTECTED_UID) return;
     const { db, isConfigured } = this.getDb();
     if (!isConfigured || !db) return;
 
+    const prev = options?.previousSettings;
     const payload: Record<string, any> = {
       id: 1,
       ownerUid: userId,
@@ -2001,27 +2047,48 @@ export class MarqeiService {
       if (value === undefined || key === 'id' || key === 'ownerUid' || key === 'updatedAt') {
         continue;
       }
+      let nextVal: any = value;
       if (key === 'primaryColorHex' || key === 'secondaryColorHex' || key === 'backgroundColorHex') {
-        payload[key] = normalizeOptionalHexColor(typeof value === 'string' ? value : '');
+        nextVal = normalizeOptionalHexColor(typeof value === 'string' ? value : '');
       } else if (key === 'businessAddress') {
-        payload[key] = String(value || '').trim().slice(0, 160);
+        nextVal = String(value || '').trim().slice(0, 160);
       } else if (key === 'businessWhatsapp') {
-        payload[key] = String(value || '').trim().slice(0, 32);
+        nextVal = String(value || '').trim().slice(0, 32);
       } else if (key === 'businessInstagram') {
-        payload[key] = normalizeInstagramHandleOrUrl(value as string);
+        nextVal = normalizeInstagramHandleOrUrl(value as string);
       } else if (key === 'bookingDayHoursJson') {
-        payload[key] = encodeDayHoursJson(parseDayHoursJson(value as string));
+        nextVal = encodeDayHoursJson(parseDayHoursJson(value as string));
       } else if (key === 'onlineBookingEnabled') {
-        payload[key] = hasBusinessAccess === false ? false : Boolean(value);
-      } else if (key === 'autoConfirmOnlineBooking') {
-        payload[key] = Boolean(value);
-      } else {
-        payload[key] = value;
+        nextVal = hasBusinessAccess === false ? false : Boolean(value);
+      } else if (key === 'autoConfirmOnlineBooking' || key === 'tourCompleted') {
+        nextVal = Boolean(value);
       }
+
+      if (prev && key in prev) {
+        const prevVal = (prev as Record<string, any>)[key];
+        if (
+          key === 'businessLogoBase64' ||
+          key === 'coverPhotoBase64' ||
+          key === 'galleryPhotosJson'
+        ) {
+          if (String(prevVal || '') === String(nextVal || '')) continue;
+        } else if (Object.is(prevVal, nextVal)) {
+          continue;
+        }
+      }
+
+      payload[key] = nextVal;
     }
 
+    const changedKeys = Object.keys(payload).filter(
+      (k) => k !== 'id' && k !== 'ownerUid' && k !== 'updatedAt'
+    );
     // Se só sobraram id, ownerUid e updatedAt, não há nada real para gravar
-    if (Object.keys(payload).length <= 3) return;
+    if (changedKeys.length === 0) return;
+
+    console.info(
+      `[MARQEI write] patchSettings ~${estimatePayloadKb(payload)} KB | reason=${options?.reason || 'settings'} | keys=${changedKeys.join(',')}`
+    );
 
     try {
       await withTimeout(
@@ -2048,9 +2115,13 @@ export class MarqeiService {
   public static async updateSettings(
     userId: string,
     settings: BusinessSettings,
-    hasBusinessAccess?: boolean
+    hasBusinessAccess?: boolean,
+    previousSettings?: Partial<BusinessSettings>
   ): Promise<void> {
-    return this.patchSettings(userId, settings, hasBusinessAccess);
+    return this.patchSettings(userId, settings, hasBusinessAccess, {
+      previousSettings,
+      reason: 'updateSettings'
+    });
   }
 
   // ==================== PROFESSIONALS (EQUIPE) & STAFF ACCESS ====================
@@ -2161,8 +2232,12 @@ export class MarqeiService {
         updatedAt: record.updatedAt,
         ownerUid: userId
       };
-      // Só envia photoBase64 se for criação ou se a foto realmente mudou
-      if (!isEdit || prevPhoto === undefined || prevPhoto !== nextPhoto) {
+      // Só envia photoBase64 se for criação ou se a foto foi informada e realmente mudou
+      if (
+        !isEdit ||
+        (profData.photoBase64 !== undefined &&
+          (prevPhoto === undefined || prevPhoto !== nextPhoto))
+      ) {
         payload.photoBase64 = nextPhoto;
       }
       try {
@@ -2768,7 +2843,7 @@ export class MarqeiService {
     blockedTimes: BlockedTime[],
     professionals: Professional[],
     pendingRequests: OnlineBookingRequest[] = [],
-    options?: { throwOnError?: boolean; products?: Product[]; force?: boolean }
+    options?: { throwOnError?: boolean; products?: Product[]; force?: boolean; reason?: string }
   ): Promise<PublicMirrorSyncResult> {
     if (!userId || userId === KAROL_PROTECTED_UID) return 'skipped';
     const cleanSlug = sanitizeSlug(settings.bookingSlug || '');
@@ -2961,6 +3036,10 @@ export class MarqeiService {
         safeWriteLocalStorage(mirrorSlugHashKey, contentHash);
       };
 
+      const mirrorReason = options?.reason || (options?.force ? 'manual-force' : 'auto');
+      console.info(
+        `[MARQEI write] syncPublicBookingMirror(tier1) ~${estimatePayloadKb(payload)} KB | slug=${cleanSlug} | reason=${mirrorReason}`
+      );
       try {
         await withTimeout(
           setDoc(doc(db, 'public_booking', cleanSlug), payload),
@@ -2981,6 +3060,9 @@ export class MarqeiService {
           if ('dayHours' in payload) {
             try {
               const { dayHours: _omitDayHours, ...legacyPayload } = payload;
+              console.info(
+                `[MARQEI write] syncPublicBookingMirror(no-day-hours) ~${estimatePayloadKb(legacyPayload)} KB | slug=${cleanSlug} | reason=${mirrorReason}`
+              );
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), legacyPayload),
                 15000,
@@ -3012,6 +3094,9 @@ export class MarqeiService {
               } else {
                 delete compactVitrinePayload.logoDataUrl;
               }
+              console.info(
+                `[MARQEI write] syncPublicBookingMirror(compact-vitrine) ~${estimatePayloadKb(compactVitrinePayload)} KB | slug=${cleanSlug} | reason=${mirrorReason}`
+              );
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), compactVitrinePayload),
                 15000,
@@ -3049,6 +3134,9 @@ export class MarqeiService {
                   ({ photoDataUrl: _omitProfPhoto, ...rest }: Record<string, any>) => rest
                 );
               }
+              console.info(
+                `[MARQEI write] syncPublicBookingMirror(colors-no-images) ~${estimatePayloadKb(vitrineNoImagesPayload)} KB | slug=${cleanSlug} | reason=${mirrorReason}`
+              );
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), vitrineNoImagesPayload),
                 15000,
@@ -3080,6 +3168,9 @@ export class MarqeiService {
                 professionals: payload.professionals,
                 updatedAt: serverTimestamp()
               };
+              console.info(
+                `[MARQEI write] syncPublicBookingMirror(legacy-minimal) ~${estimatePayloadKb(coreLegacyPayload)} KB | slug=${cleanSlug} | reason=${mirrorReason}`
+              );
               await withTimeout(
                 setDoc(doc(db, 'public_booking', cleanSlug), coreLegacyPayload),
                 15000,
@@ -3221,7 +3312,8 @@ export class MarqeiService {
       {
         throwOnError: options?.throwOnError ?? true,
         products: options?.products,
-        force: options?.force ?? true
+        force: options?.force ?? true,
+        reason: 'rotate-slug'
       }
     );
     await this.syncPublicBookingAvailability(
@@ -3768,6 +3860,7 @@ export class MarqeiService {
           'Tempo limite excedido ao verificar assinatura no servidor.'
         );
         if (serverSnap.exists()) {
+          this.subscriptionEnsuredUsers.add(userId);
           const raw = serverSnap.data() as Record<string, any>;
           const mapped = this.mapSubscriptionDoc(userId, raw, userMeta);
           // Não sobrescreve status, planType, validUntil nem trialEndDate se já existir.
@@ -3802,6 +3895,7 @@ export class MarqeiService {
           15000,
           'Tempo limite excedido ao criar período de teste.'
         );
+        this.subscriptionEnsuredUsers.add(userId);
         return initialSub;
       } catch (e) {
         console.warn('Erro ao garantir documento subscriptions/{uid} no servidor:', e);
@@ -3826,8 +3920,8 @@ export class MarqeiService {
 
     let disposed = false;
 
-    // Verifica no servidor logo na entrada/restauração de sessão (ignora cache)
-    if (userId !== KAROL_PROTECTED_UID) {
+    // Verifica no servidor no máximo 1x por uid na sessão (evita getDocFromServer duplicado)
+    if (userId !== KAROL_PROTECTED_UID && !this.subscriptionEnsuredUsers.has(userId)) {
       this.ensureSubscriptionOnServer(userId, userMeta)
         .then((ensured) => {
           if (!disposed && ensured) {
@@ -3844,6 +3938,7 @@ export class MarqeiService {
         (docSnap) => {
           const fromCache = Boolean(docSnap.metadata?.fromCache);
           if (docSnap.exists()) {
+            this.subscriptionEnsuredUsers.add(userId);
             const sub = this.mapSubscriptionDoc(
               userId,
               docSnap.data() as Record<string, any>,
@@ -3860,6 +3955,9 @@ export class MarqeiService {
           if (fromCache) return;
 
           if (userId !== KAROL_PROTECTED_UID) {
+            if (this.subscriptionEnsuredUsers.has(userId)) {
+              return;
+            }
             this.ensureSubscriptionOnServer(userId, userMeta)
               .then((ensured) => {
                 if (!disposed && ensured) {

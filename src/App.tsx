@@ -213,6 +213,9 @@ export default function App() {
   const lastMirrorTriggerSigRef = useRef<string>('');
   const availabilityBaselineArmedRef = useRef<boolean>(false);
   const staffBaselineArmedRef = useRef<boolean>(false);
+  const downgradeAttemptedUidRef = useRef<string | null>(null);
+  const tourCompletionSentRef = useRef<boolean>(false);
+  const retriedRequestDecisionsRef = useRef<Set<string>>(new Set());
   const buildMirrorSettingsSig = (s: BusinessSettings) =>
     JSON.stringify({
       onlineBookingEnabled: s.onlineBookingEnabled,
@@ -354,6 +357,9 @@ export default function App() {
           MarqeiService.clearSessionCaches();
           decidedRequestsRef.current.clear();
           pendingRequestDecisionsRef.current.clear();
+          retriedRequestDecisionsRef.current.clear();
+          downgradeAttemptedUidRef.current = null;
+          tourCompletionSentRef.current = false;
           setStaffWorkspaces([]);
           setActiveStaffWorkspace(null);
           setStaffAppointments([]);
@@ -408,6 +414,9 @@ export default function App() {
     setIsServerStaffReady(false);
     decidedRequestsRef.current.clear();
     pendingRequestDecisionsRef.current.clear();
+    retriedRequestDecisionsRef.current.clear();
+    downgradeAttemptedUidRef.current = null;
+    tourCompletionSentRef.current = false;
     setAppointments([]);
     setClients([]);
     setServices([]);
@@ -628,20 +637,24 @@ export default function App() {
         const merged = remoteReqs.map((req) => {
           const decided = decidedRequestsRef.current.get(req.id);
           if (decided && req.status === 'pendente') {
-            // Protege contra snapshot remoto desatualizado revertendo solicitação já decidida (somente se não vier do cache)
+            // Protege contra snapshot remoto desatualizado revertendo solicitação já decidida
+            // (somente se não vier do cache e no máximo 1 tentativa por requestId na sessão)
             if (!meta?.fromCache && isSubscriptionLoaded && businessAccess) {
-              MarqeiService.pushBookingRequestDecision(
-                currentUid,
-                activeSlug || req.slug,
-                req.id,
-                {
-                  status: decided.status,
-                  appointmentId: decided.appointmentId,
-                  clientId: decided.clientId,
-                  rejectionReason: decided.rejectionReason,
-                  stockDeducted: decided.stockDeducted
-                }
-              ).catch(() => {});
+              if (!retriedRequestDecisionsRef.current.has(req.id)) {
+                retriedRequestDecisionsRef.current.add(req.id);
+                MarqeiService.pushBookingRequestDecision(
+                  currentUid,
+                  activeSlug || req.slug,
+                  req.id,
+                  {
+                    status: decided.status,
+                    appointmentId: decided.appointmentId,
+                    clientId: decided.clientId,
+                    rejectionReason: decided.rejectionReason,
+                    stockDeducted: decided.stockDeducted
+                  }
+                ).catch(() => {});
+              }
             } else {
               pendingRequestDecisionsRef.current.set(req.id, {
                 slug: activeSlug || req.slug,
@@ -944,7 +957,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { products, force: false }
+        { products, force: false, reason: 'auto-effect' }
       );
     }, 1200);
     return () => clearTimeout(timer);
@@ -1227,18 +1240,23 @@ export default function App() {
     if (isOnlineRequestsOpen) setIsOnlineRequestsOpen(false);
 
     if (
-      serverSyncedRef.current.settings &&
-      settings.onlineBookingEnabled &&
-      currentUid !== KAROL_PROTECTED_UID
+      isSubscriptionLoaded === true &&
+      serverSyncedRef.current.settings === true &&
+      settings.onlineBookingEnabled === true &&
+      !businessAccess &&
+      currentUid !== KAROL_PROTECTED_UID &&
+      downgradeAttemptedUidRef.current !== currentUid
     ) {
+      downgradeAttemptedUidRef.current = currentUid;
       setSettings((prev) => ({
         ...prev,
         onlineBookingEnabled: false,
         updatedAt: Date.now()
       }));
-      MarqeiService.patchSettings(currentUid, { onlineBookingEnabled: false }, false).catch(
-        () => {}
-      );
+      MarqeiService.patchSettings(currentUid, { onlineBookingEnabled: false }, false, {
+        previousSettings: settings,
+        reason: 'auto-downgrade'
+      }).catch(() => {});
     }
   }, [
     isFirebaseLive,
@@ -1323,6 +1341,9 @@ export default function App() {
     lastMirrorTriggerSigRef.current = '';
     availabilityBaselineArmedRef.current = false;
     staffBaselineArmedRef.current = false;
+    downgradeAttemptedUidRef.current = null;
+    tourCompletionSentRef.current = false;
+    retriedRequestDecisionsRef.current.clear();
     serverSyncedRef.current = {
       appointments: false,
       services: false,
@@ -2070,7 +2091,10 @@ export default function App() {
       setProfile((prev) => ({ ...prev, displayName: changedUpdates.businessName! }));
     }
     try {
-      await MarqeiService.patchSettings(targetUid, changedUpdates, businessAccess);
+      await MarqeiService.patchSettings(targetUid, changedUpdates, businessAccess, {
+        previousSettings: prevSettings,
+        reason: 'handleUpdateSettings'
+      });
     } catch (err) {
       setSettings(prevSettings);
       if (changedUpdates.businessName) {
@@ -2110,7 +2134,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { products, force: true }
+        { products, force: true, reason: toggledEnabled ? 'toggle-online' : 'edit-vitrine' }
       );
       if (toggledEnabled || touchedMaxDays) {
         await MarqeiService.syncPublicBookingAvailability(
@@ -2247,6 +2271,73 @@ export default function App() {
     });
   };
 
+  const readLocalTourState = (uid: string | null) => {
+    if (!uid) return null;
+    try {
+      const raw = localStorage.getItem(`marqei_tour_state_${uid}`);
+      return raw
+        ? (JSON.parse(raw) as {
+            tourStatus?: 'not_started' | 'in_progress' | 'skipped' | 'completed';
+            tourStepIndex?: number;
+            tourCompleted?: boolean;
+          })
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeLocalTourState = (
+    uid: string | null,
+    state: {
+      tourStatus: 'in_progress' | 'skipped' | 'completed';
+      tourStepIndex: number;
+      tourCompleted?: boolean;
+    }
+  ) => {
+    if (!uid) return;
+    try {
+      localStorage.setItem(`marqei_tour_state_${uid}`, JSON.stringify(state));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const persistTourCompletedOnce = async (
+    nextStatus: 'skipped' | 'completed',
+    stepIndex: number
+  ) => {
+    writeLocalTourState(currentUid, {
+      tourStatus: nextStatus,
+      tourStepIndex: stepIndex,
+      tourCompleted: true
+    });
+    const alreadyDone =
+      Boolean(settings.tourCompleted) ||
+      settings.tourStatus === 'completed' ||
+      settings.tourStatus === 'skipped' ||
+      tourCompletionSentRef.current;
+
+    setSettings((prev) => ({
+      ...prev,
+      tourStatus: nextStatus,
+      tourStepIndex: stepIndex,
+      tourCompleted: true
+    }));
+
+    if (!currentUid || alreadyDone) return;
+    tourCompletionSentRef.current = true;
+    try {
+      await MarqeiService.patchSettings(currentUid, { tourCompleted: true }, businessAccess, {
+        previousSettings: settings,
+        reason: nextStatus === 'completed' ? 'tour-complete' : 'tour-skip'
+      });
+    } catch (err) {
+      tourCompletionSentRef.current = false;
+      console.warn('Não foi possível salvar conclusão do tour:', err);
+    }
+  };
+
   const startInteractiveTour = async () => {
     const steps = getTourStepsForPlan(businessAccess, isChecklistVisible);
     if (steps.length === 0) return;
@@ -2255,15 +2346,26 @@ export default function App() {
     setTourStepIndex(0);
     setIsTourActive(true);
     setActiveTab(steps[0].requiredTab);
-    await handleUpdateSettings({
+    writeLocalTourState(currentUid, {
       tourStatus: 'in_progress',
       tourStepIndex: 0
     });
+    setSettings((prev) => ({
+      ...prev,
+      tourStatus: 'in_progress',
+      tourStepIndex: 0
+    }));
   };
 
   const completeOnboardingWizard = async () => {
     const lastIdx = Math.max(0, onboardingSteps.length - 1);
-    const shouldAutoStartTour = settings.tourStatus === 'not_started';
+    const localTour = readLocalTourState(currentUid);
+    const shouldAutoStartTour =
+      !settings.tourCompleted &&
+      !localTour?.tourCompleted &&
+      settings.tourStatus === 'not_started' &&
+      localTour?.tourStatus !== 'completed' &&
+      localTour?.tourStatus !== 'skipped';
     setIsOnboardingWizardOpen(false);
     await handleUpdateSettings({
       onboardingWelcomeSeen: true,
@@ -2328,48 +2430,52 @@ export default function App() {
     }
   };
 
-  const handleNextTourStep = async () => {
+  const handleNextTourStep = () => {
     const nextIdx = tourStepIndex + 1;
     if (nextIdx >= tourSteps.length) {
-      await completeInteractiveTour();
+      void completeInteractiveTour();
       return;
     }
     setTourStepIndex(nextIdx);
     setActiveTab(tourSteps[nextIdx].requiredTab);
-    await handleUpdateSettings({
+    writeLocalTourState(currentUid, {
       tourStatus: 'in_progress',
       tourStepIndex: nextIdx
     });
+    setSettings((prev) => ({
+      ...prev,
+      tourStatus: 'in_progress',
+      tourStepIndex: nextIdx
+    }));
   };
 
-  const handlePreviousTourStep = async () => {
+  const handlePreviousTourStep = () => {
     const prevIdx = Math.max(0, tourStepIndex - 1);
     setTourStepIndex(prevIdx);
     if (tourSteps[prevIdx]) {
       setActiveTab(tourSteps[prevIdx].requiredTab);
     }
-    await handleUpdateSettings({
+    writeLocalTourState(currentUid, {
       tourStatus: 'in_progress',
       tourStepIndex: prevIdx
     });
+    setSettings((prev) => ({
+      ...prev,
+      tourStatus: 'in_progress',
+      tourStepIndex: prevIdx
+    }));
   };
 
   const skipInteractiveTour = async () => {
     setIsTourActive(false);
-    await handleUpdateSettings({
-      tourStatus: 'skipped',
-      tourStepIndex
-    });
+    await persistTourCompletedOnce('skipped', tourStepIndex);
   };
 
   const completeInteractiveTour = async () => {
     const lastIdx = Math.max(0, tourSteps.length - 1);
     setIsTourActive(false);
     setActiveTab('inicio');
-    await handleUpdateSettings({
-      tourStatus: 'completed',
-      tourStepIndex: lastIdx
-    });
+    await persistTourCompletedOnce('completed', lastIdx);
     showInfoToast('Guia concluído! Use o ícone de Ajuda (?) no topo quando quiser rever.');
   };
 
@@ -2498,7 +2604,10 @@ export default function App() {
     };
 
     if (Object.keys(changedBookingPatch).length > 0) {
-      await MarqeiService.patchSettings(targetUid, changedBookingPatch, true);
+      await MarqeiService.patchSettings(targetUid, changedBookingPatch, true, {
+        previousSettings: settings,
+        reason: 'save-booking-config'
+      });
     }
     lastMirrorTriggerSigRef.current = `${buildMirrorSettingsSig(nextSettings)}|${mirrorCatalogSig}`;
     let syncMode: 'full' | 'no-day-hours' | 'colors-no-images' | 'legacy-minimal' | 'skipped' = 'full';
@@ -2523,7 +2632,7 @@ export default function App() {
         blockedTimes,
         professionals,
         onlineBookingRequests,
-        { throwOnError: true, products, force: true }
+        { throwOnError: true, products, force: true, reason: 'save-booking-config' }
       );
       await MarqeiService.syncPublicBookingAvailability(
         targetUid,
@@ -2581,7 +2690,10 @@ export default function App() {
       bookingSlug: newSlug,
       updatedAt: Date.now()
     };
-    await MarqeiService.patchSettings(targetUid, { bookingSlug: newSlug }, true);
+    await MarqeiService.patchSettings(targetUid, { bookingSlug: newSlug }, true, {
+      previousSettings: settings,
+      reason: 'rotate-slug'
+    });
     lastMirrorTriggerSigRef.current = `${buildMirrorSettingsSig(nextSettings)}|${mirrorCatalogSig}`;
     const syncMode = await MarqeiService.rotatePublicBookingSlug(
       targetUid,
@@ -2767,7 +2879,7 @@ export default function App() {
               blockedTimes,
               professionals,
               nextRequests,
-              { products: nextProductsState }
+              { products: nextProductsState, reason: 'product-order-stock' }
             );
           }
         }

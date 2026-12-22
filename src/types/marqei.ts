@@ -332,6 +332,7 @@ export interface BusinessSettings {
   bookingLinkShared: boolean;
   tourStatus: TourStatus;
   tourStepIndex: number;
+  tourCompleted?: boolean;
   checklistDismissed: boolean;
 }
 

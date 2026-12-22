@@ -193,19 +193,27 @@ export const EditBusinessModal: React.FC<EditBusinessModalProps> = ({
     setIsSaving(true);
     setErrorMsg('');
     try {
-      await onSave({
+      const nextGalleryJson = encodeGalleryJson(galleryPhotos);
+      const payload: Partial<BusinessSettings> = {
         businessName: name.trim() || 'Meu Negócio',
         businessSubtitle: subtitle.trim() || 'Você está no seu painel de clientes',
-        businessLogoBase64: logoBase64,
-        coverPhotoBase64,
         primaryColorHex: normalizedPrimary,
         secondaryColorHex: normalizedSecondary,
         backgroundColorHex: normalizedBg,
         businessAddress: businessAddress.trim().slice(0, 160),
         businessWhatsapp: businessWhatsapp.trim().slice(0, 32),
-        businessInstagram: normalizeInstagramHandleOrUrl(businessInstagram),
-        galleryPhotosJson: encodeGalleryJson(galleryPhotos)
-      });
+        businessInstagram: normalizeInstagramHandleOrUrl(businessInstagram)
+      };
+      if (logoBase64 !== (settings.businessLogoBase64 || '')) {
+        payload.businessLogoBase64 = logoBase64;
+      }
+      if (coverPhotoBase64 !== (settings.coverPhotoBase64 || '')) {
+        payload.coverPhotoBase64 = coverPhotoBase64;
+      }
+      if (nextGalleryJson !== (settings.galleryPhotosJson || '')) {
+        payload.galleryPhotosJson = nextGalleryJson;
+      }
+      await onSave(payload);
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Não foi possível salvar as alterações. Tente novamente.');
